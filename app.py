@@ -310,7 +310,7 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         "total_dur_min": int(total_dur_min),
         "segments": segments,
     }
-    @st.cache_data(ttl=60)
+@st.cache_data(ttl=60)
 def analyze_live_radar_echo_malatya(lat: float, lon: float):
     """RainViewer canlı radar haritasından Malatya çevresindeki gerçek bulut/yağış kütlesinin yönünü ve şeklini analiz eder."""
     try:
