@@ -2507,20 +2507,26 @@ else:
             metar_live=live_metar_now,
         )
         ptopo_now = analyze_micro_topography(float(dist_lat), float(dist_lon))
-        mem_stats = save_and_query_learning_memory(
-            place_name=ptopo_now["place_title"],
-            elev=ptopo_now["elev"],
-            terrain_type=ptopo_now["terrain_label"],
-            wind_dir=float(diag.get("obs_wdir", 180.0)),
-            humidity=float(diag.get("obs_rh", 70.0)),
-            cloud_cover=float(diag.get("obs_cloud", 50.0)),
-            dew_spread=float(diag.get("dew_spread", 3.0)),
-            err_temp=float(diag.get("bias_t", 0.0)),
-            err_precip=float(diag.get("err_p", 0.0)),
-            precip_ratio=float(diag.get("precip_factor", 1.0)),
-            mechanism=diag.get("mechanism", "none"),
-            explanation=" | ".join(diag.get("reasons", [])),
-        )
+        hour_lock_key = f"{now_tr.strftime('%Y-%m-%d')}_{closed_hour_label}_{ptopo_now['place_title']}"
+        if st.session_state.get("last_logged_hour_key") != hour_lock_key and diag.get("status") != "unknown":
+            mem_stats = save_and_query_learning_memory(
+                place_name=ptopo_now["place_title"],
+                elev=ptopo_now["elev"],
+                terrain_type=ptopo_now["terrain_label"],
+                wind_dir=float(diag.get("obs_wdir", 180.0)),
+                humidity=float(diag.get("obs_rh", 70.0)),
+                cloud_cover=float(diag.get("obs_cloud", 50.0)),
+                dew_spread=float(diag.get("dew_spread", 3.0)),
+                err_temp=float(diag.get("bias_t", 0.0)),
+                err_precip=float(diag.get("err_p", 0.0)),
+                precip_ratio=float(diag.get("precip_factor", 1.0)),
+                mechanism=diag.get("mechanism", "none"),
+                explanation=" | ".join(diag.get("reasons", [])),
+            )
+            st.session_state["last_logged_hour_key"] = hour_lock_key
+            st.session_state["last_logged_mem_stats"] = mem_stats
+        else:
+            mem_stats = st.session_state.get("last_logged_mem_stats", {"similar_count": 0})
 
         mech = diag.get("mechanism", "none")
         p_factor = float(diag.get("precip_factor", 1.0))
