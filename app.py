@@ -459,8 +459,11 @@ def diagnose_forecast_error_malatya(
 
         # 4. BOYUT: Nem, Çiy Noktası & Virga (Havada Buharlaşma)
         if err_p >= 0.3 and (dew_spread >= 4.5 or obs_rh < 68) and mechanism == "none":
-            precip_factor = 0.20
+            precip_factor = round(max(0.0, obs_precip / max(prev_model_precip, 0.1)), 2)
             mechanism = "virga_dry_layer"
+            reasons.append(
+                f"**[Nem & Virga]** Çiy noktası açığı **{dew_spread}°C** (bağıl nem **%{int(obs_rh)}**) olduğu için düşen yağışın yalnızca **%{int(precip_factor*100)}** kadarı yere ulaştı, kalanı kuru alt katmanda buharlaştı."
+            )
             reasons.append(
                 f"**[Nem & Virga]** Çiy noktası açığı **{dew_spread}°C** (bağıl nem **%{int(obs_rh)}**) olduğu için düşen yağış yere ulaşamadan kuru alt katmanda buharlaştı."
             )
