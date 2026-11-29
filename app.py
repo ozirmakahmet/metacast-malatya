@@ -310,6 +310,58 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         "total_dur_min": int(total_dur_min),
         "segments": segments,
     }
+    @st.cache_data(ttl=60)
+def analyze_live_radar_echo_malatya(lat: float, lon: float):
+    """RainViewer canlı radar haritasından Malatya çevresindeki gerçek bulut/yağış kütlesinin yönünü ve şeklini analiz eder."""
+    try:
+        rv = requests.get("https://api.rainviewer.com/public/weather-maps.json", timeout=5).json()
+        past_frames = rv.get("radar", {}).get("past", [])
+        if len(past_frames) < 2:
+            return {"active": False, "summary": "Radar karesi bekleniyor.", "echo_type": "none", "trend": "stable"}
+
+        f_curr = past_frames[-1]
+        ts_str = datetime.fromtimestamp(f_curr["time"], tz=TR_TZ).strftime("%H:%M")
+
+        zoom = 7
+        n = 2 ** zoom
+        xtile = int((lon + 180.0) / 360.0 * n)
+        lat_rad = math.radians(lat)
+        ytile = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
+
+        offsets = {"Merkez": (0, 0), "Kuzey": (0, -1), "Güney": (0, 1), "Batı": (-1, 0), "Doğu": (1, 0)}
+        echo_bytes = {}
+        for name, (dx, dy) in offsets.items():
+            tile_url = f"https://tilecache.rainviewer.com{f_curr['path']}/256/{zoom}/{xtile+dx}/{ytile+dy}/2/1_1.png"
+            r_tile = requests.get(tile_url, timeout=3)
+            echo_bytes[name] = len(r_tile.content) if r_tile.status_code == 200 else 0
+
+        center_sig = echo_bytes["Merkez"]
+        max_dir = max(echo_bytes, key=echo_bytes.get)
+        max_sig = echo_bytes[max_dir]
+
+        if max_sig < 1200:
+            return {
+                "active": False,
+                "time": ts_str,
+                "summary": f"Saat {ts_str} itibarıyla radar menzilinde aktif yağış kütlesi yok.",
+                "echo_type": "clear",
+                "trend": "stable",
+            }
+
+        active_sectors = sum(1 for v in echo_bytes.values() if v >= 1500)
+        echo_type = "front_band" if active_sectors >= 3 else "convective_cell"
+        shape_desc = "geniş cephe bandı" if echo_type == "front_band" else f"{max_dir} yönünde yoğunlaşan lokal konvektif hücre"
+
+        return {
+            "active": True,
+            "time": ts_str,
+            "summary": f"Saat {ts_str} canlı radar taramasında {shape_desc} tespit edildi (Sinyal yoğunluğu: {max_sig} B).",
+            "echo_type": echo_type,
+            "dominant_dir": max_dir,
+            "center_sig": center_sig,
+        }
+    except Exception:
+        return {"active": False, "summary": "Canlı radar akışına geçici olarak ulaşılamadı.", "echo_type": "unknown", "trend": "stable"}
 @st.cache_data(ttl=60)
 def diagnose_forecast_error_malatya(
     lat: float,
