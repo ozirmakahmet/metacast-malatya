@@ -3016,7 +3016,7 @@ else:
         <iframe
             width="100%"
             height="480"
-            src="https://embed.windy.com/embed2.html?lat={dist_lat}&lon={dist_lon}&detailLat={dist_lat}&detailLon={dist_lon}&width=100%25&height=480&zoom=9&level=surface&overlay=radar&product=radar&menu=&message=true&marker=true&calendar=now&pressure=&type=map&location=coordinates&detail=&metricWind=km%2Fh&metricTemp=%C2%B0C&radarRange=-1"
+            src="https://embed.windy.com/embed2.html?lat={dist_lat}&lon={dist_lon}&detailLat={dist_lat}&detailLon={dist_lon}&width=100%25&height=480&zoom=9&level=surface&overlay=rain&product=ecmwf&menu=&message=true&marker=true&calendar=now&pressure=&type=map&location=coordinates&detail=&metricWind=km%2Fh&metricTemp=%C2%B0C&radarRange=-1"
             frameborder="0"
             style="border-radius: 12px; border: 1px solid rgba(255,255,255,0.12);">
         </iframe>
