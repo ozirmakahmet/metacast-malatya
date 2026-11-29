@@ -311,7 +311,7 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         "segments": segments,
     }
     def render_interactive_radar_map(center_lat: float = 38.3552, center_lon: float = 38.3095):
-    radar_html = f"""
+        radar_html = f"""
     <!DOCTYPE html>
     <html>
     <head>
