@@ -314,16 +314,16 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
 def diagnose_forecast_error_malatya(
     lat: float,
     lon: float,
-    prev_hour_str: str,
-    prev_model_temp: float,
-    prev_model_precip: float,
-    prev_model_wind: float,
+    target_hour_str: str,
+    target_model_temp: float,
+    target_model_precip: float,
+    target_model_wind: float,
     metar_live: dict = None,
 ):
     """
-    Kapanmış olan bir önceki saati (örn. 22:00) yeniden tahmin etmez; o saatte ne olduğunu
-    8 farklı meteorolojik açıdan (basınç, üst atmosfer, rüzgâr/orografi, sınır tabaka, nem/faz,
-    zemin ısısı, bulut/radyasyon, radar/METAR) analiz edip yalnızca geleceğe (23:00+) uyarı üretir.
+    Belirtilen kapanmış saat diliminde (örneğin saat 18:xx iken '17:00' diliminde)
+    gerçekleşen TÜM meteorolojik olayları (basınç, rüzgâr, üst atmosfer, nem/virga,
+    sınır tabaka, bulut/radyasyon, zemin, 15-dk kırılmalar ve radar) eksiksiz listeler.
     """
     try:
         topo = analyze_micro_topography(lat, lon)
@@ -333,23 +333,23 @@ def diagnose_forecast_error_malatya(
         url = (
             f"https://api.open-meteo.com/v1/forecast?latitude={lat:.5f}&longitude={lon:.5f}"
             f"&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,wet_bulb_temperature_2m,soil_temperature_0cm,"
-            f"cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,shortwave_radiation,"
+            f"cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,"
             f"precipitation,snowfall,wind_speed_10m,wind_gusts_10m,wind_direction_10m,surface_pressure,"
             f"temperature_850hPa,temperature_500hPa,freezing_level_height,cape,lifted_index,boundary_layer_height"
             f"&minutely_15=temperature_2m,precipitation,wind_gusts_10m,visibility"
-            f"&past_hours=4&forecast_hours=2&timezone=Europe%2FIstanbul"
+            f"&past_hours=6&forecast_hours=2&timezone=Europe%2FIstanbul"
         )
-        res = requests.get(url, timeout=8).json()
+        res = requests.get(url, timeout=10).json()
         hourly = res.get("hourly", {})
         times = hourly.get("time", [])
 
-        idx = next((i for i, t in enumerate(times) if t.endswith(prev_hour_str)), max(0, len(times) - 3))
+        idx = next((i for i, t in enumerate(times) if t.endswith(target_hour_str)), max(0, len(times) - 3))
         idx_before = max(0, idx - 2)
-        obs_time = times[idx][-5:] if times else prev_hour_str
+        obs_time = times[idx][-5:] if times else target_hour_str
 
         def _val(key, i_pos, default_v=0.0):
-            arr = hourly.get(key, [])
-            if arr and len(arr) > i_pos and arr[i_pos] is not None:
+            arr = hourly.get(key)
+            if isinstance(arr, list) and len(arr) > i_pos and arr[i_pos] is not None:
                 return float(arr[i_pos])
             return float(default_v)
 
@@ -381,145 +381,128 @@ def diagnose_forecast_error_malatya(
         pres_change = round(obs_pres - prev_pres, 1)
         wdir_shift = round(((obs_wdir - prev_wdir + 180) % 360) - 180, 0)
 
-        # 15 dakikalık alt-saatlik anomali taraması (örneğin 22:15, 22:30, 22:45)
-        m15 = res.get("minutely_15", {})
-        m15_times = m15.get("time", [])
-        m15_temps = m15.get("temperature_2m", [])
-        m15_precips = m15.get("precipitation", [])
-        m15_gusts = m15.get("wind_gusts_10m", [])
-        m15_vis = m15.get("visibility", [])
-
-        subhour_anomaly_time = None
-        subhour_notes = []
-        if len(m15_times) >= 4:
-            for k in range(max(1, len(m15_times) - 5), len(m15_times)):
-                t_stamp = m15_times[k][-5:]
-                dt_15 = float(m15_temps[k]) - float(m15_temps[k - 1])
-                dp_15 = float(m15_precips[k])
-                dg_15 = float(m15_gusts[k])
-                dv_15 = float(m15_vis[k]) if (m15_vis and len(m15_vis) > k and m15_vis[k] is not None) else 10000.0
-
-                if abs(dt_15) >= 1.2:
-                    subhour_anomaly_time = t_stamp
-                    subhour_notes.append(f"**[15-Dk Termal Kırılma | {t_stamp}]** 15 dakika içinde **{dt_15:+.1f}°C** ani sıcaklık değişimi gerçekleşti.")
-                if dp_15 >= 0.3 and prev_model_precip < 0.1:
-                    subhour_anomaly_time = t_stamp
-                    subhour_notes.append(f"**[15-Dk Ani Yağış | {t_stamp}]** Beklenmeyen kısa süreli yağış hücresi (**{dp_15} mm/15dk**) oluştu.")
-                if dg_15 >= 45.0 and prev_model_wind < 30.0:
-                    subhour_anomaly_time = t_stamp
-                    subhour_notes.append(f"**[15-Dk Hamle Patlaması | {t_stamp}]** Rüzgâr hamlesi aniden **{int(dg_15)} km/s** seviyesine sıçradı.")
-                if dv_15 <= 1000.0:
-                    subhour_anomaly_time = t_stamp
-                    subhour_notes.append(f"**[15-Dk Görüş Kısıtı | {t_stamp}]** Sis/pus yoğunlaşmasıyla görüş mesafesi **{int(dv_15)} m** düzeyine indi.")
-
-        if metar_live and metar_live.get("status") != "offline" and metar_live.get("temp_c") is not None:
-            m_time = str(metar_live.get("time", ""))[-5:] or datetime.now(TR_TZ).strftime("%H:%M")
-            m_temp = float(metar_live["temp_c"])
-            if abs(m_temp - obs_t) >= 2.0:
-                subhour_anomaly_time = subhour_anomaly_time or m_time
-                subhour_notes.append(
-                    f"**[Yer İstasyonu Sapması | {m_time}]** Erhaç (LTAT) termometresi **{m_temp}°C** ölçerek atmosfer katmanından **{m_temp - obs_t:+.1f}°C** ayrıştı."
-                )
-
-        err_t = round(prev_model_temp - obs_t, 1)
-        err_p = round(prev_model_precip - obs_precip, 1)
-        err_w = round(prev_model_wind - obs_gust, 1)
+        err_t = round(target_model_temp - obs_t, 1)
+        err_p = round(target_model_precip - obs_precip, 1)
+        err_w = round(target_model_wind - obs_gust, 1)
 
         reasons = []
         precip_factor = 1.0
         mechanism = "none"
 
-        # 1. BOYUT: Sinoptik Basınç & Cephe Dinamiği
-        if abs(pres_change) >= 2.5:
+        # 1. Hedef saat içindeki (örneğin 17:00, 17:15, 17:30, 17:45) TÜM 15 dakikalık kırılmaları topla
+        m15 = res.get("minutely_15") or {}
+        m15_times = m15.get("time") or []
+        m15_temps = m15.get("temperature_2m") or []
+        m15_precips = m15.get("precipitation") or []
+        m15_gusts = m15.get("wind_gusts_10m") or []
+        m15_vis = m15.get("visibility") or []
+
+        target_hour_prefix = obs_time[:2] + ":"
+        for k in range(1, len(m15_times)):
+            t_full = str(m15_times[k])
+            t_stamp = t_full[-5:]
+            if not t_stamp.startswith(target_hour_prefix):
+                continue
+            if k < len(m15_temps) and m15_temps[k] is not None and m15_temps[k - 1] is not None:
+                dt_15 = float(m15_temps[k]) - float(m15_temps[k - 1])
+                if abs(dt_15) >= 0.8:
+                    reasons.append(f"**[{t_stamp} | Termal Kırılma]** 15 dakikada **{dt_15:+.1f}°C** ani sıcaklık değişimi kaydedildi.")
+            if k < len(m15_precips) and m15_precips[k] is not None:
+                dp_15 = float(m15_precips[k])
+                if dp_15 >= 0.1:
+                    reasons.append(f"**[{t_stamp} | Yağış Hücresi]** 15 dakikalık dilimde **{dp_15:.1f} mm** yağış düştü.")
+            if k < len(m15_gusts) and m15_gusts[k] is not None:
+                dg_15 = float(m15_gusts[k])
+                if dg_15 >= 35.0:
+                    reasons.append(f"**[{t_stamp} | Rüzgâr Hamlesi]** Hamle hızı **{int(dg_15)} km/s** seviyesine ulaştı.")
+            if k < len(m15_vis) and m15_vis[k] is not None:
+                dv_15 = float(m15_vis[k])
+                if dv_15 <= 2000.0:
+                    reasons.append(f"**[{t_stamp} | Görüş Mesafesi]** Pus/sis nedeniyle görüş **{int(dv_15)} m** düzeyine düştü.")
+
+        # 2. Sinoptik Basınç & Cephe Dinamiği
+        if abs(pres_change) >= 1.5:
             reasons.append(
-                f"**[Basınç & Cephe]** Son 2 saatte yüzey basıncı **{pres_change:+.1f} hPa** değişerek ({obs_pres:.1f} hPa) havzada aktif cephe geçişi yarattı."
+                f"**[Basınç & Cephe]** Yüzey basıncı 2 saatte **{pres_change:+.1f} hPa** değişerek ({obs_pres:.1f} hPa) havzada basınç gradyanı oluşturdu."
             )
 
-        # 2. BOYUT: Rüzgâr Yönü Kırılması & Orografik Blokaj
-        if abs(wdir_shift) >= 45.0:
+        # 3. Rüzgâr Yönü Rotasyonu & Orografik Blokaj
+        if abs(wdir_shift) >= 35.0:
             reasons.append(
-                f"**[Rüzgâr Rotasyonu]** Rüzgâr yönü **{int(prev_wdir)}° → {int(obs_wdir)}°** ({wdir_shift:+.0f}°) dönerek hava kütlesinin taşınım koridorunu değiştirdi."
+                f"**[Rüzgâr Rotasyonu]** Rüzgâr yönü **{int(prev_wdir)}° → {int(obs_wdir)}°** ({wdir_shift:+.0f}°) dönerek taşınım yönünü değiştirdi."
             )
         if 130 <= obs_wdir <= 230 and elev < 1350 and err_p >= 0.3:
-            precip_factor = round(max(0.25, obs_precip / max(prev_model_precip, 0.5)), 2)
+            precip_factor = round(max(0.0, obs_precip / max(target_model_precip, 0.1)), 2)
             mechanism = "orographic_shadow"
             reasons.append(
-                f"**[Orografi / Beydağı Gölgesi]** Güneyli akış (**{int(obs_wdir)}°**) nedeniyle yağış kütlesi dağ silsilesinin güneyinde takıldı; {obs_time} yağışı beklenenin **%{int(precip_factor*100)}** oranında kaldı."
+                f"**[Orografi / Beydağı Gölgesi]** Güneyli akış (**{int(obs_wdir)}°**) nedeniyle kütle dağ silsilesinde takıldı; yağış beklenenin **%{int(precip_factor*100)}** oranında ({obs_precip} mm) kaldı."
             )
 
-        # 3. BOYUT: Üst Atmosfer Katmanları (850/500 hPa) & Konvektif Kararsızlık
-        if obs_cape >= 600.0 or obs_li <= -2.0:
+        # 4. Üst Atmosfer Katmanları (850/500 hPa) & Kararsızlık
+        if obs_cape >= 400.0 or obs_li <= -1.0:
             reasons.append(
-                f"**[Konvektif Kararsızlık]** CAPE **{int(obs_cape)} J/kg**, Lifted Index **{obs_li:.1f}** ve 500 hPa **{obs_t500:.1f}°C** değerleriyle dikey kararsızlık tetiklendi."
+                f"**[Üst Katman Kararsızlığı]** CAPE **{int(obs_cape)} J/kg**, Lifted Index **{obs_li:.1f}** ve 500 hPa **{obs_t500:.1f}°C** ile dikey hareket tetiklendi."
             )
-        elif obs_t850 <= -5.0 and obs_frz <= (elev + 250) and obs_precip > 0:
+        elif obs_t850 <= -4.0 and obs_frz <= (elev + 300) and obs_precip > 0:
             reasons.append(
-                f"**[Üst Katman Soğuması]** 850 hPa **{obs_t850:.1f}°C** ve donma seviyesi **{int(obs_frz)} m** düzeyine inerek yağışı kar fazına zorladı."
+                f"**[Üst Katman Soğuması]** 850 hPa **{obs_t850:.1f}°C** ve donma seviyesi **{int(obs_frz)} m** düzeyine inerek yağışı kar fazına yaklaştırdı."
             )
 
-        # 4. BOYUT: Nem, Çiy Noktası & Virga (Havada Buharlaşma)
+        # 5. Nem, Çiy Noktası & Virga
         if err_p >= 0.3 and (dew_spread >= 4.5 or obs_rh < 68) and mechanism == "none":
-            precip_factor = round(max(0.0, obs_precip / max(prev_model_precip, 0.1)), 2)
+            precip_factor = round(max(0.0, obs_precip / max(target_model_precip, 0.1)), 2)
             mechanism = "virga_dry_layer"
             reasons.append(
-                f"**[Nem & Virga]** Çiy noktası açığı **{dew_spread}°C** (bağıl nem **%{int(obs_rh)}**) olduğu için düşen yağışın yalnızca **%{int(precip_factor*100)}** kadarı yere ulaştı, kalanı kuru alt katmanda buharlaştı."
+                f"**[Nem & Virga]** Çiy noktası açığı **{dew_spread}°C** (nem **%{int(obs_rh)}**) olduğu için yağışın yalnızca **%{int(precip_factor*100)}** kadarı yere ulaştı, kalanı havada buharlaştı."
             )
+
+        # 6. Sınır Tabaka & Enverziyon
+        if obs_blh <= 220.0 and obs_wind <= 12.0:
             reasons.append(
-                f"**[Nem & Virga]** Çiy noktası açığı **{dew_spread}°C** (bağıl nem **%{int(obs_rh)}**) olduğu için düşen yağış yere ulaşamadan kuru alt katmanda buharlaştı."
+                f"**[Sınır Tabaka / Enverziyon]** Sınır tabaka kalınlığı **{int(obs_blh)} m** seviyesine sıkıştığı için soğuk hava {topo['terrain_label']} tabanında birikti."
             )
-
-        # 5. BOYUT: Sınır Tabaka Yüksekliği & Enverziyon
-        if abs(err_t) >= 1.2:
-            if obs_blh <= 180.0 and obs_wind <= 10.0 and err_t > 0:
-                reasons.append(
-                    f"**[Sınır Tabaka Enverziyonu]** Sınır tabaka kalınlığı **{int(obs_blh)} m** seviyesine sıkıştığı için soğuk hava {topo['terrain_label']} tabanına çöktü ve sıcaklık tahminden **{abs(err_t)}°C** düşük kaldı."
-                )
-            elif err_t < 0 and obs_wind >= 15.0:
-                reasons.append(
-                    f"**[Dikey Karışım]** Rüzgârın **{int(obs_wind)} km/s** hıza çıkması yer seviyesindeki soğuk hava birikimini dağıtarak sıcaklığı **{abs(err_t)}°C** yükseltti."
-                )
-
-        # 6. BOYUT: Bulut Katmanları & Radyasyon Dengesi
-        if abs(err_t) >= 1.2:
-            if err_t < 0 and obs_cloud >= 65:
-                reasons.append(
-                    f"**[Bulut Radyasyon Freni]** Çok bulutlu gökyüzü (**%{int(obs_cloud)}**, alçak bulut **%{int(obs_c_low)}**) yerden ısı kaçışını engelleyerek sıcaklığı **{abs(err_t)}°C** yukarıda tuttu."
-                )
-            elif err_t > 0 and obs_cloud <= 30:
-                reasons.append(
-                    f"**[Açık Gökyüzü Radyasyon Kaybı]** Bulutluluk **%{int(obs_cloud)}** seviyesinde kaldığı için yer ısısı hızla uzaya kaçtı ve sıcaklık **{abs(err_t)}°C** fazla düştü."
-                )
-
-        # 7. BOYUT: Zemin Termal Ataleti (Toprak / Asfalt Sıcaklığı)
-        if obs_precip > 0.1 and obs_wb <= 0.5 and obs_soil > 1.0:
+        elif abs(err_t) >= 1.2 and err_t < 0 and obs_wind >= 15.0:
             reasons.append(
-                f"**[Zemin Isısı]** Hava kar değerlerinde (yaş termometre **{obs_wb:.1f}°C**) olsa da zemin yüzeyi **{obs_soil:.1f}°C** olduğu için ilk düşen kar zeminde eridi."
+                f"**[Dikey Karışım]** Rüzgârın **{int(obs_wind)} km/s** hıza çıkması soğuk hava göllenmesini bozarak sıcaklığı **{abs(err_t)}°C** yükseltti."
             )
 
-        # 8. BOYUT: Canlı Radar Kütle Hareketi & 15 Dakikalık Olaylar
+        # 7. Bulut Katmanları & Radyasyon Dengesi
+        if obs_cloud >= 65:
+            reasons.append(
+                f"**[Bulut Katmanı Örtüsü]** Gökyüzü **%{int(obs_cloud)}** bulutlu (Alçak: **%{int(obs_c_low)}**, Orta: **%{int(obs_c_mid)}**, Yüksek: **%{int(obs_c_high)}**) seyrederek yerden ısı kaybını frenledi."
+            )
+        elif obs_cloud <= 30:
+            reasons.append(
+                f"**[Açık Gökyüzü Radyasyonu]** Bulutluluk **%{int(obs_cloud)}** seviyesinde kaldığı için yer yüzeyi hızla radyasyonel soğumaya girdi."
+            )
+
+        # 8. Canlı Radar & Yer İstasyonu Doğrulaması
         if radar_info.get("active"):
             reasons.append(f"**[Canlı Radar]** {radar_info['summary']}")
-        reasons.extend(subhour_notes)
+        if metar_live and metar_live.get("status") != "offline" and metar_live.get("temp_c") is not None:
+            m_temp = float(metar_live["temp_c"])
+            if abs(m_temp - obs_t) >= 1.5:
+                reasons.append(
+                    f"**[Erhaç LTAT İstasyonu]** Havalimanı yer ölçümü (**{m_temp}°C**) ile havza katmanı (**{obs_t:.1f}°C**) arasında **{m_temp - obs_t:+.1f}°C** fark gözlendi."
+                )
+
+        if not reasons:
+            reasons.append(
+                f"**[Dengeli Atmosfer]** {obs_time} saatinde basınç ({obs_pres:.1f} hPa), nem (%{int(obs_rh)}), bulut (%{int(obs_cloud)}) ve rüzgâr ({int(obs_wind)} km/s) öngörüyle tam uyumlu gerçekleşti."
+            )
 
         obs_snapshot = (
-            f"📋 **{obs_time} Kapanan Saat Raporu ({int(elev)} m - {topo['terrain_label']}):** "
-            f"Tahmin **{prev_model_temp}°C** → Gerçekleşen **{obs_t:.1f}°C** (Fark: **{err_t:+.1f}°C**) | "
+            f"📋 **{obs_time} – {int(obs_time[:2])+1:02d}:00 Arası Kapanan Saat Özeti ({int(elev)} m - {topo['terrain_label']}):** "
+            f"Tahmin **{target_model_temp}°C** → Gerçekleşen **{obs_t:.1f}°C** (Fark: **{err_t:+.1f}°C**) | "
             f"Basınç: **{obs_pres:.1f} hPa ({pres_change:+.1f})**, Nem: **%{int(obs_rh)}**, Bulut: **%{int(obs_cloud)}**, Rüzgâr: **{int(obs_wind)} km/s ({int(obs_wdir)}°)**, Yağış: **{obs_precip} mm**."
         )
 
-        has_event = (abs(err_t) >= 1.2) or (abs(err_p) >= 0.3) or (abs(err_w) >= 10.0) or bool(subhour_notes) or radar_info.get("active")
-        status_val = "accurate" if not has_event else ("diagnosed" if reasons else "unknown")
-
-        if status_val == "accurate":
-            reasons = [f"{obs_time} saatinde basınç, rüzgâr, nem, bulut ve radar katmanlarında olağandışı bir sapma yaşanmadı; tüm veriler öngörüyle uyumlu kapandı."]
-        elif status_val == "unknown":
-            reasons = [
-                f"{obs_time} saatinde **{err_t:+.1f}°C** sıcaklık farkı oluştu; incelenen 8 atmosfer katmanında belirgin bir uç değer görülmediği için fark lokal mikroklima dalgalanmasından kaynaklandı."
-            ]
+        has_anomaly = (abs(err_t) >= 1.2) or (abs(err_p) >= 0.3) or (abs(err_w) >= 10.0) or (len(reasons) >= 2)
+        status_val = "diagnosed" if has_anomaly else "accurate"
 
         return {
             "status": status_val,
-            "anomaly_time": subhour_anomaly_time or obs_time,
+            "obs_time": obs_time,
             "obs_snapshot": obs_snapshot,
             "reasons": reasons,
             "bias_t": err_t if abs(err_t) >= 1.2 else 0.0,
@@ -531,12 +514,12 @@ def diagnose_forecast_error_malatya(
             "obs_cloud": obs_cloud,
             "dew_spread": dew_spread,
         }
-    except Exception:
+    except Exception as exc:
         return {
             "status": "unknown",
-            "anomaly_time": datetime.now(TR_TZ).strftime("%H:%M"),
-            "obs_snapshot": "Canlı gözlem akışı yenileniyor.",
-            "reasons": ["Anlık telemetri verisi bekleniyor."],
+            "obs_time": target_hour_str,
+            "obs_snapshot": f"📋 **{target_hour_str} Saat Dilimi Telemetri Kontrolü**",
+            "reasons": [f"Veri akışı senkronize ediliyor ({type(exc).__name__})."],
             "bias_t": 0.0,
             "err_p": 0.0,
             "precip_factor": 1.0,
@@ -2444,20 +2427,28 @@ else:
     def render_realtime_watchdog():
         now_tr = datetime.now(TR_TZ)
         scan_stamp = now_tr.strftime("%H:%M:%S")
-        prev_idx = max(0, cur_idx - 1)
-        prev_hour_label = df["time"].iloc[prev_idx].strftime("%H:00") if "time" in df.columns and len(df) > prev_idx else f"{max(0, now_tr.hour - 1):02d}:00"
-        cur_hour_label = df["time"].iloc[cur_idx].strftime("%H:00") if "time" in df.columns and len(df) > cur_idx else f"{now_tr.hour:02d}:00"
-        next_hour_label = df["time"].iloc[min(len(df) - 1, cur_idx + 1)].strftime("%H:00") if "time" in df.columns else f"{(now_tr.hour + 1) % 24:02d}:00"
+        current_h = now_tr.hour
+        next_h = (current_h + 1) % 24
+        closed_h = (current_h - 1) % 24
 
-        prev_pred_t = float(temp.iloc[prev_idx]) if len(temp) > prev_idx else float(mod_temp_now)
-        prev_pred_p = float(precip.iloc[prev_idx]) if len(precip) > prev_idx else 0.0
-        prev_pred_w = float(gust_mean.iloc[prev_idx]) if len(gust_mean) > prev_idx else float(mod_gust_now)
+        closed_hour_label = f"{closed_h:02d}:00"
+        cur_hour_label = f"{current_h:02d}:00"
+        next_hour_label = f"{next_h:02d}:00"
+
+        # DataFrame içinden tam kapanmış saatin (örneğin 18:xx iken 17:00'nin) tahminini bul
+        closed_idx = next(
+            (i for i, t_val in enumerate(df["time"]) if hasattr(t_val, "hour") and t_val.hour == closed_h and t_val.date() == now_tr.date()),
+            max(0, cur_idx - 1),
+        )
+        prev_pred_t = float(temp.iloc[closed_idx]) if len(temp) > closed_idx else float(mod_temp_now)
+        prev_pred_p = float(precip.iloc[closed_idx]) if len(precip) > closed_idx else 0.0
+        prev_pred_w = float(gust_mean.iloc[closed_idx]) if len(gust_mean) > closed_idx else float(mod_gust_now)
 
         live_metar_now = fetch_live_metar()
         diag = diagnose_forecast_error_malatya(
             float(dist_lat),
             float(dist_lon),
-            prev_hour_label,
+            closed_hour_label,
             prev_pred_t,
             prev_pred_p,
             prev_pred_w,
@@ -2482,10 +2473,8 @@ else:
         mech = diag.get("mechanism", "none")
         p_factor = float(diag.get("precip_factor", 1.0))
         live_bias = float(diag.get("bias_t", 0.0))
-        anom_ts = diag.get("anomaly_time", prev_hour_label)
         recalc_notes = []
 
-        # Geçmiş saat (22:00) artık kapatıldığı için yalnızca mevcut (23:00) ve ileri saatlere (00:00+) uyarı/revizyon gönderilir
         if mech == "orographic_shadow" and "precipitation" in df.columns:
             geo_mult = p_factor if ptopo_now["elev"] < 1350 else max(0.85, p_factor)
             for step_i in range(0, 4):
@@ -2493,15 +2482,15 @@ else:
                 if t_i < len(df):
                     df.iloc[t_i, df.columns.get_loc("precipitation")] = round(float(df.iloc[t_i]["precipitation"]) * geo_mult, 2)
             recalc_notes.append(
-                f"📡 **İleri Saat Uyarısı ({cur_hour_label} – {next_hour_label}+):** {anom_ts} itibarıyla Beydağı orografik gölgesi sürdüğü için önümüzdeki saatlerin yağış beklentisi **%{int(geo_mult*100)}** düzeyine çekildi."
+                f"📡 **İleri Saat Uyarısı ({cur_hour_label} – {next_hour_label}+):** {closed_hour_label} dilimindeki Beydağı orografik gölgesi nedeniyle sonraki saatlerin yağış beklentisi **%{int(geo_mult*100)}** oranına çekildi."
             )
         elif mech == "virga_dry_layer" and "precipitation" in df.columns:
             for step_i in range(0, 3):
                 t_i = cur_idx + step_i
                 if t_i < len(df):
-                    df.iloc[t_i, df.columns.get_loc("precipitation")] = round(float(df.iloc[t_i]["precipitation"]) * 0.25, 2)
+                    df.iloc[t_i, df.columns.get_loc("precipitation")] = round(float(df.iloc[t_i]["precipitation"]) * p_factor, 2)
             recalc_notes.append(
-                f"📡 **İleri Saat Uyarısı ({cur_hour_label} – {next_hour_label}+):** {anom_ts} itibarıyla kuru alt katman buharlaşması (virga) sürdüğü için önümüzdeki saatlerin yağışı %75 azaltıldı."
+                f"📡 **İleri Saat Uyarısı ({cur_hour_label} – {next_hour_label}+):** {closed_hour_label} dilimindeki kuru alt katman buharlaşması (virga) nedeniyle sonraki saatlerin yağışı **%{int(p_factor*100)}** düzeyine çekildi."
             )
 
         if abs(live_bias) >= 1.2:
@@ -2512,12 +2501,12 @@ else:
                     temp.iloc[t_i] = round(float(temp.iloc[t_i]) - (live_bias * w_ar1), 1)
             updated_cur_t = float(temp.iloc[cur_idx])
             recalc_notes.append(
-                f"📡 **İleri Saat Termal Uyarısı ({cur_hour_label} →):** {prev_hour_label} saatindeki **{live_bias:+.1f}°C** sapmaya neden olan fiziksel etki nedeniyle **{cur_hour_label}** tahmini **{updated_cur_t}°C** olarak güncellendi."
+                f"📡 **İleri Saat Termal Uyarısı ({cur_hour_label} →):** {closed_hour_label} saatindeki **{live_bias:+.1f}°C** sapma nedeniyle **{cur_hour_label}** tahmini **{updated_cur_t}°C** olarak güncellendi."
             )
 
         if mem_stats["similar_count"] > 0:
             recalc_notes.append(
-                f"🧠 **Hafıza Doğrulaması:** Benzer çok-katmanlı atmosfer koşullarına ait **{mem_stats['similar_count']} geçmiş vaka** ile eşleşti."
+                f"🧠 **Hafıza Doğrulaması:** Benzer atmosfer koşullarına ait **{mem_stats['similar_count']} geçmiş kayıt** ile eşleşti."
             )
 
         recalc_html = ""
@@ -2527,9 +2516,7 @@ else:
 
         diag_color = "#22c55e" if diag["status"] == "accurate" else ("#f59e0b" if diag["status"] == "diagnosed" else "#94a3b8")
         diag_title = (
-            f"✅ 8-Katmanlı Canlı Gözlemci ({scan_stamp}): {prev_hour_label} Olay Raporu Normal"
-            if diag["status"] == "accurate"
-            else f"🚨 8-Katmanlı Canlı Olay & İleri Uyarı Motoru (Tespit: {anom_ts} | Tarama: {scan_stamp})"
+            f"🕐 {closed_hour_label} Olay Raporu (Geçerlilik: {next_hour_label}'a Kadar | Güncelleme: {scan_stamp})"
         )
         reasons_html = "".join(f"<li style='margin-bottom:4px;'>{r}</li>" for r in diag["reasons"])
         st.markdown(
