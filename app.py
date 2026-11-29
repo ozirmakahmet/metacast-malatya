@@ -3173,8 +3173,8 @@ else:
         </script>
     </body>
     </html>
-    """
-    st.components.v1.html(radar_html, height=560)
+        """
+        st.components.v1.html(radar_html, height=560)
     
         now_hour_radar = datetime.now(TR_TZ).hour
         cur_idx_radar = now_hour_radar if now_hour_radar < len(df) else int(np.argmin(np.abs(df["time"].dt.hour - now_hour_radar)))
