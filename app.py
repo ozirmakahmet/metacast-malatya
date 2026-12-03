@@ -1570,33 +1570,36 @@ if mode == "Model Kıyaslama Arenası":
         dt_hour_str = dt_val.strftime("%Y-%m-%d %H")
         now_hour_str = now_real_dt.strftime("%Y-%m-%d %H")
 
-        ens_ref_g = round((e_g + g_g + i_g) / 3.0, 1)
-     ens_ref_t = round((e_t + g_t + i_t) / 3.0, 1)
-     ens_ref_pr = round((e_pr + g_pr + i_pr) / 3.0, 1)
-     ens_ref_p = round((e_p + g_p + i_p) / 3.0, 1)
+                ens_ref_g = round((e_g + g_g + i_g) / 3.0, 1)
+        ens_ref_t = round((e_t + g_t + i_t) / 3.0, 1)
+        ens_ref_pr = round((e_pr + g_pr + i_pr) / 3.0, 1)
+        ens_ref_p = round((e_p + g_p + i_p) / 3.0, 1)
 
-     if dt_hour_str == now_hour_str and metar["status"] != "offline":
-         is_past = True
-         act_g = obs_g_ref
-         act_t = obs_t_ref if obs_t_ref is not None else ens_ref_t
-         act_pr = obs_precip_now
-         act_p = obs_pres_station if obs_pres_station is not None else ens_ref_p
-     elif dt_hour_str in past_logs_dict:
-         is_past = True
-         raw_log_g = past_logs_dict[dt_hour_str]["gust"]
-         raw_log_t = past_logs_dict[dt_hour_str]["temp"]
-         if is_merkez_arena and raw_log_g is not None:
-             tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_log_t, raw_log_g, 0.0, w_dir, c_cov, dt_val.hour)
-             act_g = tr_g if tr_g is not None else ens_ref_g
-             act_t = tr_t if tr_t is not None else ens_ref_t
-         else:
-             act_g = raw_log_g if raw_log_g is not None else ens_ref_g
-             act_t = raw_log_t if raw_log_t is not None else ens_ref_t
-         act_pr = ens_ref_pr
-         act_p = ens_ref_p
-     elif dt_val < now_real_dt:
-         is_past = True
-         act_g, act_t, act_pr, act_p = ens_ref_g, ens_ref_t, ens_ref_pr, ens_ref_p
+        if dt_hour_str == now_hour_str and metar["status"] != "offline":
+            is_past = True
+            act_g = obs_g_ref
+            act_t = obs_t_ref if obs_t_ref is not None else ens_ref_t
+            act_pr = obs_precip_now
+            act_p = obs_pres_station if obs_pres_station is not None else ens_ref_p
+        elif dt_hour_str in past_logs_dict:
+            is_past = True
+            raw_log_g = past_logs_dict[dt_hour_str]["gust"]
+            raw_log_t = past_logs_dict[dt_hour_str]["temp"]
+            if is_merkez_arena and raw_log_g is not None:
+                tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_log_t, raw_log_g, 0.0, w_dir, c_cov, dt_val.hour)
+                act_g = tr_g if tr_g is not None else ens_ref_g
+                act_t = tr_t if tr_t is not None else ens_ref_t
+            else:
+                act_g = raw_log_g if raw_log_g is not None else ens_ref_g
+                act_t = raw_log_t if raw_log_t is not None else ens_ref_t
+            act_pr = ens_ref_pr
+            act_p = ens_ref_p
+        elif dt_val < now_real_dt:
+            is_past = True
+            act_g, act_t, act_pr, act_p = ens_ref_g, ens_ref_t, ens_ref_pr, ens_ref_p
+        else:
+            is_past = False
+            act_g, act_t, act_pr, act_p = None, None, None, None
      else:
          is_past = False
          act_g, act_t, act_pr, act_p = None, None, None, None
