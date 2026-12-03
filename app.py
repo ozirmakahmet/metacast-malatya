@@ -2515,6 +2515,9 @@ else:
         )
         st.caption("❄️ Zirai Don Aktif" if is_radiation_frost_danger else "Koridor & Faz Normal")
 
+    base_temp_day = temp.copy()
+    base_precip_day = precip.copy()
+
     @st.fragment(run_every=60)
     def render_realtime_watchdog():
         now_tr = datetime.now(TR_TZ)
@@ -2530,11 +2533,6 @@ else:
         cur_hour_label = f"{current_h:02d}:00"
         next_hour_label = f"{next_h:02d}:00"
 
-        # Ham model tahminlerini koru (düzeltilmiş seri üzerinden çift sayımı önle)
-        raw_temp_series = temp.copy()
-        raw_precip_series = precip.copy()
-
-        # DataFrame içinden tam kapanmış saatin (gece yarısı dahil doğru tarihle) ham tahminini bul
         closed_idx = next(
             (
                 i for i, t_val in enumerate(df["time"])
@@ -2542,8 +2540,8 @@ else:
             ),
             max(0, cur_idx - 1),
         )
-        prev_pred_t = float(raw_temp_series.iloc[closed_idx]) if len(raw_temp_series) > closed_idx else float(mod_temp_now)
-        prev_pred_p = float(raw_precip_series.iloc[closed_idx]) if len(raw_precip_series) > closed_idx else 0.0
+        prev_pred_t = float(base_temp_day.iloc[closed_idx]) if len(base_temp_day) > closed_idx else float(mod_temp_now)
+        prev_pred_p = float(base_precip_day.iloc[closed_idx]) if len(base_precip_day) > closed_idx else 0.0
         prev_pred_w = float(gust_mean.iloc[closed_idx]) if len(gust_mean) > closed_idx else float(mod_gust_now)
 
         live_metar_now = fetch_live_metar()
@@ -2557,7 +2555,7 @@ else:
             metar_live=live_metar_now,
         )
         ptopo_now = analyze_micro_topography(float(dist_lat), float(dist_lon))
-        closed_hour_prefix = f"{now_tr.strftime('%Y-%m-%d')} {closed_hour_label[:2]}"
+        closed_hour_prefix = f"{closed_dt.strftime('%Y-%m-%d')} {closed_hour_label[:2]}"
         hour_lock_key = f"{closed_hour_prefix}_{ptopo_now['place_title']}"
 
         if st.session_state.get("last_logged_hour_key") != hour_lock_key and diag.get("status") != "unknown":
@@ -2593,38 +2591,39 @@ else:
 
         blended_bias_t = (0.7 * live_bias + 0.3 * hist_bias_t) if mem_stats["similar_count"] > 0 else live_bias
         blended_p_factor = (0.7 * p_factor + 0.3 * hist_p_ratio) if mem_stats["similar_count"] > 0 else p_factor
+        is_today_selected = (st.session_state.current_date == today_date)
 
-        if mech == "orographic_shadow" and "precipitation" in df.columns:
+        if is_today_selected and mech == "orographic_shadow":
             geo_mult = blended_p_factor if ptopo_now["elev"] < 1350 else max(0.85, blended_p_factor)
             for step_i in range(0, 4):
                 t_i = cur_idx + step_i
-                if t_i < len(df):
-                    new_p = round(float(df.iloc[t_i]["precipitation"]) * geo_mult, 2)
-                    df.iloc[t_i, df.columns.get_loc("precipitation")] = new_p
+                if t_i < len(precip):
+                    new_p = round(float(base_precip_day.iloc[t_i]) * geo_mult, 2)
+                    precip.iloc[t_i] = new_p
                     if t_i < len(api_hourly_precips):
                         api_hourly_precips[t_i] = new_p
             recalc_notes.append(
                 f"📡 **İleri Saat Uyarısı ({cur_hour_label} – {next_hour_label}+):** {closed_hour_label} dilimindeki Beydağı orografik gölgesi nedeniyle sonraki saatlerin yağış beklentisi **%{int(geo_mult*100)}** oranına çekildi."
             )
-        elif mech == "virga_dry_layer" and "precipitation" in df.columns:
+        elif is_today_selected and mech == "virga_dry_layer":
             for step_i in range(0, 3):
                 t_i = cur_idx + step_i
-                if t_i < len(df):
-                    new_p = round(float(df.iloc[t_i]["precipitation"]) * blended_p_factor, 2)
-                    df.iloc[t_i, df.columns.get_loc("precipitation")] = new_p
+                if t_i < len(precip):
+                    new_p = round(float(base_precip_day.iloc[t_i]) * blended_p_factor, 2)
+                    precip.iloc[t_i] = new_p
                     if t_i < len(api_hourly_precips):
                         api_hourly_precips[t_i] = new_p
             recalc_notes.append(
                 f"📡 **İleri Saat Uyarısı ({cur_hour_label} – {next_hour_label}+):** {closed_hour_label} dilimindeki kuru alt katman buharlaşması (virga) nedeniyle sonraki saatlerin yağışı **%{int(blended_p_factor*100)}** düzeyine çekildi."
             )
 
-        if abs(blended_bias_t) >= 1.0:
+        if is_today_selected and abs(blended_bias_t) >= 1.0:
             temp_col_name = next((c for c in df.columns if "temperature" in c or c == "temp"), None)
             for step_i in range(4):
                 t_i = cur_idx + step_i
-                if t_i < len(df):
+                if t_i < len(temp):
                     w_ar1 = math.exp(-step_i / 2.0)
-                    new_t = round(float(temp.iloc[t_i]) - (blended_bias_t * w_ar1), 1)
+                    new_t = round(float(base_temp_day.iloc[t_i]) - (blended_bias_t * w_ar1), 1)
                     temp.iloc[t_i] = new_t
                     if temp_col_name:
                         df.iloc[t_i, df.columns.get_loc(temp_col_name)] = new_t
