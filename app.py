@@ -613,7 +613,7 @@ def save_and_query_learning_memory(
     conn = sqlite3.connect("metacast_learning_memory.db")
     cur = conn.cursor()
 
-        hour_prefix = closed_hour_tag if closed_hour_tag else datetime.now(TR_TZ).strftime("%Y-%m-%d %H")
+    hour_prefix = closed_hour_tag if closed_hour_tag else datetime.now(TR_TZ).strftime("%Y-%m-%d %H")
     now_str = f"{hour_prefix}:00"
     # 1. Fiziksel aykırı değer (outlier) koruması: sensör hatası/kesintisini öğrenme setine sokma
     is_physically_valid = (-6.5 <= err_temp <= 6.5) and (0.15 <= precip_ratio <= 3.5) and (-25.0 <= err_precip <= 25.0)
