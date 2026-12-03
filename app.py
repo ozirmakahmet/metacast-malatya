@@ -3062,7 +3062,7 @@ else:
     
         if is_snow_phase.sum() > 0 or (temp.min() <= 1.0 and precip.sum() > 0.5):
             loj_status, loj_border = "❄️ BUZLANMA & TUZLAMA", "#2196f3"
-                       loj_recete = f"• {active_location_name.split(' (')[0]} yüksek geçitleri ve bağlantı yollarında tuzlama ve gizli buzlanma tedbiri uygulanmalıdır."
+            loj_recete = f"• {active_location_name.split(' (')[0]} yüksek geçitleri ve bağlantı yollarında tuzlama ve gizli buzlanma tedbiri uygulanmalıdır."
         elif selected_dt == today_date and (metar["is_fog"] or (metar["visib_m"] and metar["visib_m"] <= 1200)):
             loj_status, loj_border = "🌫️ GÖRÜŞ KISITI", "#ff9800"
             loj_recete = f"• Erhaç görüşü {metar['visib_m']} m. Sis farları ve takip mesafesi protokolü uygulanmalıdır."
