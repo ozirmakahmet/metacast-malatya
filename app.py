@@ -613,9 +613,8 @@ def save_and_query_learning_memory(
     conn = sqlite3.connect("metacast_learning_memory.db")
     cur = conn.cursor()
 
-    now_str = datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M")
-    hour_prefix = closed_hour_tag if closed_hour_tag else datetime.now(TR_TZ).strftime("%Y-%m-%d %H")
-
+        hour_prefix = closed_hour_tag if closed_hour_tag else datetime.now(TR_TZ).strftime("%Y-%m-%d %H")
+    now_str = f"{hour_prefix}:00"
     # 1. Fiziksel aykırı değer (outlier) koruması: sensör hatası/kesintisini öğrenme setine sokma
     is_physically_valid = (-6.5 <= err_temp <= 6.5) and (0.15 <= precip_ratio <= 3.5) and (-25.0 <= err_precip <= 25.0)
     is_meaningful_event = (abs(err_temp) >= 1.2 or abs(err_precip) >= 0.4 or mechanism != "none")
@@ -1931,11 +1930,12 @@ if app_mode == "🧭 AI Rota & Yolculuk Asistanı":
         )
         st.session_state.map_click_target = st.radio("🖱️ Haritaya Tıklayınca:", ["Varış Noktası", "Başlangıç Noktası"], horizontal=True)
 
-    depart_dt = datetime.now(TR_TZ) + timedelta(hours=depart_offset)
+        _d = datetime.now(TR_TZ) + timedelta(hours=depart_offset)
+    depart_dt = _d.replace(minute=(_d.minute // 15) * 15, second=0, microsecond=0)
     with st.spinner("Yapay zekâ güzergâh topografyasını ve saatlik hava katmanlarını hesaplıyor..."):
         route_res = analyze_route_weather_4d(
             st.session_state.route_start[0],
-            st.session_state.route_start[1],
+            st.session_state.route_start[1]
             st.session_state.route_end[0],
             st.session_state.route_end[1],
             depart_dt,
@@ -2135,11 +2135,12 @@ else:
     
     with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
         df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
+                st.write(df_raw.columns.tolist())
         daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon)
         if df_raw is not None and not df_raw.empty:
-            for t_col in [c for c in df_raw.columns if "temperature" in c or "temp" in c]:
+                        for t_col in [c for c in df_raw.columns if c.startswith(("temperature_2m", "dew_point_2m"))]:
                 df_raw[t_col] = df_raw[t_col] + topo["temp_offset"]
-            for w_col in [c for c in df_raw.columns if "wind_speed" in c or "wind_gust" in c]:
+            for w_col in [c for c in df_raw.columns if c.startswith(("wind_speed_10m", "wind_gusts_10m"))]:
                 df_raw[w_col] = df_raw[w_col] * topo["wind_mult"]
     
     available_dates = sorted(df_raw["time"].dt.date.unique())
@@ -3062,7 +3063,7 @@ else:
     
         if is_snow_phase.sum() > 0 or (temp.min() <= 1.0 and precip.sum() > 0.5):
             loj_status, loj_border = "❄️ BUZLANMA & TUZLAMA", "#2196f3"
-            loj_recete = f"• {st.session_state.selected_district.split(' (')[0]} yüksek geçitleri ve bağlantı yollarında tuzlama ve gizli buzlanma tedbiri uygulanmalıdır."
+                       loj_recete = f"• {active_location_name.split(' (')[0]} yüksek geçitleri ve bağlantı yollarında tuzlama ve gizli buzlanma tedbiri uygulanmalıdır."
         elif selected_dt == today_date and (metar["is_fog"] or (metar["visib_m"] and metar["visib_m"] <= 1200)):
             loj_status, loj_border = "🌫️ GÖRÜŞ KISITI", "#ff9800"
             loj_recete = f"• Erhaç görüşü {metar['visib_m']} m. Sis farları ve takip mesafesi protokolü uygulanmalıdır."
@@ -3295,7 +3296,7 @@ else:
     
         with c_map1:
             stations = [
-                {"name": f"📍 {st.session_state.selected_district.split(' (')[0]}", "lat": dist_lat, "lon": dist_lon, "type": dist_tag},
+                                {"name": f"📍 {active_location_name.split(' (')[0]}", "lat": dist_lat, "lon": dist_lon, "type": dist_tag},
                 {"name": "Erhaç (LTAT)", "lat": 38.4312, "lon": 38.0898, "type": "erhac"},
                 {"name": "Tulga Meydanı", "lat": 38.3310, "lon": 38.2580, "type": "tulga"},
                 {"name": "Battalgazi", "lat": 38.4215, "lon": 38.3650, "type": "battalgazi"},
