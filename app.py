@@ -2585,14 +2585,14 @@ else:
             recalc_notes.append(
                 f"📡 **İleri Saat Uyarısı ({cur_hour_label} – {next_hour_label}+):** {closed_hour_label} dilimindeki Beydağı orografik gölgesi nedeniyle sonraki saatlerin yağış beklentisi **%{int(geo_mult*100)}** oranına çekildi."
             )
-        if t_i < len(df):
+        elif mech == "virga_dry_layer" and "precipitation" in df.columns:
+            for step_i in range(0, 3):
+                t_i = cur_idx + step_i
+                if t_i < len(df):
                     new_p = round(float(df.iloc[t_i]["precipitation"]) * blended_p_factor, 2)
                     df.iloc[t_i, df.columns.get_loc("precipitation")] = new_p
                     if t_i < len(api_hourly_precips):
                         api_hourly_precips[t_i] = new_p
-                t_i = cur_idx + step_i
-                if t_i < len(df):
-                    df.iloc[t_i, df.columns.get_loc("precipitation")] = round(float(df.iloc[t_i]["precipitation"]) * blended_p_factor, 2)
             recalc_notes.append(
                 f"📡 **İleri Saat Uyarısı ({cur_hour_label} – {next_hour_label}+):** {closed_hour_label} dilimindeki kuru alt katman buharlaşması (virga) nedeniyle sonraki saatlerin yağışı **%{int(blended_p_factor*100)}** düzeyine çekildi."
             )
