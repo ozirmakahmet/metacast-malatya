@@ -1448,10 +1448,10 @@ if mode == "Model Kıyaslama Arenası":
         err_icon_total = (abs(icon_g_now - obs_g_ref) * 1.0) + (abs(icon_t_now - (obs_t_ref or icon_t_now)) * 3.0) + (abs(icon_p_now - obs_precip_now) * 6.0) + (abs(icon_pres_now - ref_p_val) * 0.8)
 
      v_mc = round(max(0, 100 - err_mc_total), 1)
-     v_ec = round(max(0, 100 - err_ec_total), 1)
-     v_gfs = round(max(0, 100 - err_gfs_total), 1)
-     v_icon = round(max(0, 100 - err_icon_total), 1)
-     ref_val = 100.0
+        v_ec = round(max(0, 100 - err_ec_total), 1)
+        v_gfs = round(max(0, 100 - err_gfs_total), 1)
+        v_icon = round(max(0, 100 - err_icon_total), 1)
+        ref_val = 100.0
 
     st.markdown("##### ⚡ Şu Anki Saat İtibarıyla Maç Durumu")
     m1, m2, m3, m4, m5 = st.columns(5)
