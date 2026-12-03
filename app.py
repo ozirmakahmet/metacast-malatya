@@ -1435,7 +1435,7 @@ if mode == "Model Kıyaslama Arenası":
         param_unit = "mm"
         ref_val = obs_precip_now
         v_mc, v_ec, v_gfs, v_icon = mc_precip_now, ec_p_now, gfs_p_now, icon_p_now
-   elif "Basınç" in selected_param:
+    elif "Basınç" in selected_param:
         param_unit = "hPa"
         ref_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
         v_mc, v_ec, v_gfs, v_icon = mc_pres_now, ec_pres_now, gfs_pres_now, icon_pres_now
