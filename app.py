@@ -1600,7 +1600,7 @@ if mode == "Model Kıyaslama Arenası":
         else:
             is_past = False
             act_g, act_t, act_pr, act_p = None, None, None, None
-     else:
+        else:
          is_past = False
          act_g, act_t, act_pr, act_p = None, None, None, None
 
