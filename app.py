@@ -1653,10 +1653,10 @@ if mode == "Model Kıyaslama Arenası":
             table_records.append({
                 "Tarih & Saat": row_time_display,
                 f"{ref_label}": "⏳ Ölçüm Bekleniyor",
-               "MetaCast": f"{mc_t:.1f}° | {mc_g:.0f} km/s | {mc_pr:.1f} mm" if "Tüm" in selected_param else (f"{mc_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{mc_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{mc_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{mc_p:.1f} {unit_future}"))),
-                "ECMWF": f"{e_t:.1f}° | {e_g:.0f} km/s | {e_pr:.1f} mm" if "Tüm" in selected_param else (f"{e_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{e_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{e_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{e_p:.1f} {unit_future}"))),
-                "GFS": f"{g_t:.1f}° | {g_g:.0f} km/s | {g_pr:.1f} mm" if "Tüm" in selected_param else (f"{g_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{g_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{g_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{g_p:.1f} {unit_future}"))),
-                "ICON": f"{i_t:.1f}° | {i_g:.0f} km/s | {i_pr:.1f} mm" if "Tüm" in selected_param else (f"{i_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{i_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{i_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{i_p:.1f} {unit_future}"))),
+               "MetaCast": "--" if "Tüm" in selected_param else (f"{mc_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{mc_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{mc_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{mc_p:.1f} {unit_future}"))),
+                "ECMWF": "--" if "Tüm" in selected_param else (f"{e_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{e_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{e_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{e_p:.1f} {unit_future}"))),
+                "GFS": "--" if "Tüm" in selected_param else (f"{g_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{g_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{g_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{g_p:.1f} {unit_future}"))),
+                "ICON": "--" if "Tüm" in selected_param else (f"{i_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{i_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{i_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{i_p:.1f} {unit_future}"))),
                 "Kazanan": "⏳ Henüz Ölçülmedi",
                 "MetaCast Sapması": "--",
             })
