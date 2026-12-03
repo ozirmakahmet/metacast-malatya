@@ -19,6 +19,16 @@ LON_MERKEZ = 38.3095
 
 LAT_ERHAC = 38.4350
 LON_ERHAC = 38.0910
+TR_TZ = timezone(timedelta(hours=3))
+
+
+def qnh_to_station_hpa(qnh_hpa, elev_m=862.0):
+    """Deniz seviyesine indirgenmiş METAR QNH basıncını istasyon rakımına (hPa) dönüştürür."""
+    if qnh_hpa is None:
+        return None
+    return round(float(qnh_hpa) * ((1.0 - (0.0065 * float(elev_m)) / 288.15) ** 5.255), 1)
+
+
 MALATYA_DISTRICTS = {
     "Malatya Merkez (Battalgazi / Yeşilyurt)": {"lat": 38.3552, "lon": 38.3095, "elev": 950, "tag": "merkez", "profile": "Çanak & Merkez Havza"},
     "Akçadağ": {"lat": 38.3389, "lon": 37.9681, "elev": 1065, "tag": "akcadag", "profile": "Batı Platosu & Levent Vadisi"},
@@ -37,15 +47,15 @@ MALATYA_DISTRICTS = {
 }
 from streamlit_js_eval import get_geolocation
 
+
 @st.cache_data(ttl=3600)
-def analyze_micro_topography(lat: float, lon: float):
+def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = True):
     """
     Merkez + 8 komşu noktanın (~1.2 km yarıçap) rakımını Open-Meteo Elevation API ile ölçer;
     TPI (Topographic Position Index) ve Bakı (Aspect) hesabıyla Vadi/Sırt/Yamaç sınıfını çıkarır.
     """
-    d_lat = 0.011  # ~1.22 km
-    d_lon = 0.014  # ~1.22 km (38.3° enleminde)
-    # 0: Merkez, 1:K, 2:KD, 3:D, 4:GD, 5:G, 6:GB, 7:B, 8:KB
+    d_lat = 0.011
+    d_lon = 0.014
     lats = [lat, lat + d_lat, lat + d_lat, lat, lat - d_lat, lat - d_lat, lat - d_lat, lat, lat + d_lat]
     lons = [lon, lon, lon + d_lon, lon + d_lon, lon + d_lon, lon, lon - d_lon, lon - d_lon, lon - d_lon]
 
@@ -63,12 +73,11 @@ def analyze_micro_topography(lat: float, lon: float):
 
     center_elev = elevations[0]
     surrounding_mean = float(np.mean(elevations[1:]))
-    tpi = center_elev - surrounding_mean  # Pozitif: Tepe/Sırt, Negatif: Vadi/Çanak
+    tpi = center_elev - surrounding_mean
 
-    # Kuzey-Güney eğim farkı (Bakı analizi)
     north_elev = elevations[1]
     south_elev = elevations[5]
-    ns_diff = north_elev - south_elev  # Pozitifse kuzey yüksek -> Güneye bakan yamaç
+    ns_diff = north_elev - south_elev
 
     if tpi <= -35.0:
         terrain_type = "vadi"
@@ -96,23 +105,23 @@ def analyze_micro_topography(lat: float, lon: float):
         wind_mult = 1.04
         frost_boost = False
 
-    # Köy / Mahalle / İlçe ters coğrafi kodlama (Nominatim)
     place_title = "GPS Konumu"
-    try:
-        geo_r = requests.get(
-            f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat:.5f}&lon={lon:.5f}&zoom=14&accept-language=tr",
-            headers={"User-Agent": "MetaCastMalatya/2.0"},
-            timeout=5,
-        )
-        if geo_r.status_code == 200:
-            addr = geo_r.json().get("address", {})
-            district = addr.get("town") or addr.get("county") or addr.get("city_district") or addr.get("province") or ""
-            village = addr.get("village") or addr.get("suburb") or addr.get("neighbourhood") or addr.get("hamlet") or ""
-            parts = [p for p in [district, village] if p]
-            if parts:
-                place_title = " • ".join(parts)
-    except Exception:
-        pass
+    if reverse_geocode:
+        try:
+            geo_r = requests.get(
+                f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat:.5f}&lon={lon:.5f}&zoom=14&accept-language=tr",
+                headers={"User-Agent": "MetaCastMalatya/2.0"},
+                timeout=5,
+            )
+            if geo_r.status_code == 200:
+                addr = geo_r.json().get("address", {})
+                district = addr.get("town") or addr.get("county") or addr.get("city_district") or addr.get("province") or ""
+                village = addr.get("village") or addr.get("suburb") or addr.get("neighbourhood") or addr.get("hamlet") or ""
+                parts = [p for p in [district, village] if p]
+                if parts:
+                    place_title = " • ".join(parts)
+        except Exception:
+            pass
 
     return {
         "elev": int(round(center_elev)),
@@ -124,8 +133,11 @@ def analyze_micro_topography(lat: float, lon: float):
         "frost_boost": frost_boost,
         "place_title": place_title,
     }
+
+
 import folium
 from streamlit_folium import st_folium
+
 
 @st.cache_data(ttl=1800)
 def geocode_place_turkey(query_text: str):
@@ -133,10 +145,7 @@ def geocode_place_turkey(query_text: str):
     if not query_text or not query_text.strip():
         return None
     q = query_text.strip()
-    if "malatya" not in q.lower():
-        q_search = f"{q}, Malatya, Türkiye"
-    else:
-        q_search = f"{q}, Türkiye"
+    q_search = f"{q}, Malatya, Türkiye" if "malatya" not in q.lower() else f"{q}, Türkiye"
     try:
         r = requests.get(
             "https://nominatim.openstreetmap.org/search",
@@ -151,7 +160,6 @@ def geocode_place_turkey(query_text: str):
                 "lon": float(item["lon"]),
                 "display_name": item.get("display_name", query_text).split(", Türkiye")[0],
             }
-        # Bulunamazsa 'Malatya' eki olmadan tekrar dene
         r2 = requests.get(
             "https://nominatim.openstreetmap.org/search",
             params={"q": query_text.strip(), "format": "json", "limit": 1, "accept-language": "tr"},
@@ -172,10 +180,7 @@ def geocode_place_turkey(query_text: str):
 
 @st.cache_data(ttl=900)
 def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float, end_lon: float, depart_dt: datetime):
-    """
-    OSRM ile gerçek karayolu güzergâhını ve süresini hesaplar, rotayı 8 zaman-mekân kontrol noktasına böler,
-    her noktanın varış dakikasındaki hava durumunu + rakım + TPI arazi riskini analiz eder.
-    """
+    """OSRM ile karayolu güzergâhını 8 kontrol noktasına böler ve hava/arazi risklerini hesaplar."""
     route_coords = [(start_lat, start_lon), (end_lat, end_lon)]
     total_dist_km = 0.0
     total_dur_min = 45.0
@@ -189,17 +194,15 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
                 rt = data["routes"][0]
                 total_dist_km = round(float(rt["distance"]) / 1000.0, 1)
                 total_dur_min = max(5.0, round(float(rt["duration"]) / 60.0, 0))
-                raw_coords = rt["geometry"]["coordinates"]  # [lon, lat]
+                raw_coords = rt["geometry"]["coordinates"]
                 route_coords = [(float(c[1]), float(c[0])) for c in raw_coords]
     except Exception:
-        # Yedek Haversine hesabı
         dlat = np.radians(end_lat - start_lat)
         dlon = np.radians(end_lon - start_lon)
         a = np.sin(dlat / 2) ** 2 + np.cos(np.radians(start_lat)) * np.cos(np.radians(end_lat)) * np.sin(dlon / 2) ** 2
         total_dist_km = round(6371.0 * 2 * np.arcsin(np.sqrt(a)) * 1.35, 1)
         total_dur_min = max(10.0, round((total_dist_km / 55.0) * 60.0, 0))
 
-    # Güzergâh üzerinden 8 eşit aralıklı kontrol noktası (waypoints) seç
     n_pts = 8
     if len(route_coords) >= n_pts:
         idxs = np.linspace(0, len(route_coords) - 1, n_pts, dtype=int)
@@ -213,7 +216,6 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
             for i in range(n_pts)
         ]
 
-    # Tek toplu istekte tüm kontrol noktalarının saatlik tahminini ve rakımını çek
     lat_str = ",".join(f"{p[0]:.5f}" for p in waypoints)
     lon_str = ",".join(f"{p[1]:.5f}" for p in waypoints)
     weather_url = (
@@ -221,9 +223,12 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         f"&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,precipitation,snowfall,wind_speed_10m,wind_gusts_10m,weather_code"
         f"&timezone=Europe%2FIstanbul&forecast_days=2"
     )
-    w_resp = requests.get(weather_url, timeout=10).json()
-    if isinstance(w_resp, dict):
-        w_resp = [w_resp]
+    w_resp = []
+    try:
+        raw_w = requests.get(weather_url, timeout=10).json()
+        w_resp = [raw_w] if isinstance(raw_w, dict) else (raw_w if isinstance(raw_w, list) else [])
+    except Exception:
+        w_resp = []
 
     segments = []
     for i, (w_lat, w_lon) in enumerate(waypoints):
@@ -232,15 +237,14 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         km_mark = round(total_dist_km * frac, 1)
         eta_dt = depart_dt + timedelta(minutes=eta_min)
 
-        topo = analyze_micro_topography(w_lat, w_lon)
+        topo = analyze_micro_topography(w_lat, w_lon, reverse_geocode=(i in (0, n_pts - 1)))
         elev = topo["elev"]
 
-        # İlgili kontrol noktasının varış saatindeki meteorolojik veriyi bul
         item = w_resp[i] if i < len(w_resp) else (w_resp[0] if w_resp else {})
         hourly = item.get("hourly", {})
         times = hourly.get("time", [])
         target_hour_str = eta_dt.strftime("%Y-%m-%dT%H:00")
-        h_idx = times.index(target_hour_str) if target_hour_str in times else 0
+        h_idx = times.index(target_hour_str) if target_hour_str in times else max(0, len(times) - 1)
 
         def _safe_val(key, default_v):
             arr = hourly.get(key, [])
@@ -253,12 +257,10 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         dew = _safe_val("dew_point_2m", raw_t - 3.0)
         precip = _safe_val("precipitation", 0.0)
         snow = _safe_val("snowfall", 0.0)
-        wind = _safe_val("wind_speed_10m", 12.0) * topo["wind_mult"]
         gust = _safe_val("wind_gusts_10m", 20.0) * topo["wind_mult"]
 
-        # Fizik tabanlı yol risk analizi
         risks = []
-        risk_level = 0  # 0: Yeşil, 1: Sarı (Dikkat), 2: Kırmızı (Yüksek Risk)
+        risk_level = 0
 
         if snow >= 0.3 or (precip >= 0.4 and raw_t <= 0.8):
             risks.append("❄️ Yoğun Kar / Tipi")
@@ -310,10 +312,11 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         "total_dur_min": int(total_dur_min),
         "segments": segments,
     }
-    
+
+
 @st.cache_data(ttl=60)
 def analyze_live_radar_echo_malatya(lat: float, lon: float):
-    """RainViewer canlı radar haritasından Malatya çevresindeki gerçek bulut/yağış kütlesinin yönünü ve şeklini analiz eder."""
+    """RainViewer canlı radar haritasından Malatya çevresindeki yağış kütlesini analiz eder."""
     try:
         rv = requests.get("https://api.rainviewer.com/public/weather-maps.json", timeout=5).json()
         past_frames = rv.get("radar", {}).get("past", [])
@@ -363,6 +366,8 @@ def analyze_live_radar_echo_malatya(lat: float, lon: float):
         }
     except Exception:
         return {"active": False, "summary": "Canlı radar akışına geçici olarak ulaşılamadı.", "echo_type": "unknown", "trend": "stable"}
+
+
 @st.cache_data(ttl=60)
 def diagnose_forecast_error_malatya(
     lat: float,
@@ -373,11 +378,7 @@ def diagnose_forecast_error_malatya(
     target_model_wind: float,
     metar_live: dict = None,
 ):
-    """
-    Belirtilen kapanmış saat diliminde (örneğin saat 18:xx iken '17:00' diliminde)
-    gerçekleşen TÜM meteorolojik olayları (basınç, rüzgâr, üst atmosfer, nem/virga,
-    sınır tabaka, bulut/radyasyon, zemin, 15-dk kırılmalar ve radar) eksiksiz listeler.
-    """
+    """Kapanmış saat dilimindeki gerçekleşen olayları analiz eder."""
     try:
         topo = analyze_micro_topography(lat, lon)
         elev = topo["elev"]
@@ -409,14 +410,11 @@ def diagnose_forecast_error_malatya(
         obs_t = _val("temperature_2m", idx, 5.0) + topo["temp_offset"]
         obs_rh = _val("relative_humidity_2m", idx, 65.0)
         obs_dew = _val("dew_point_2m", idx, obs_t - 4.0)
-        obs_wb = _val("wet_bulb_temperature_2m", idx, obs_t - 1.5)
-        obs_soil = _val("soil_temperature_0cm", idx, obs_t)
         obs_cloud = _val("cloud_cover", idx, 40.0)
         obs_c_low = _val("cloud_cover_low", idx, 0.0)
         obs_c_mid = _val("cloud_cover_mid", idx, 0.0)
         obs_c_high = _val("cloud_cover_high", idx, 0.0)
         obs_precip = _val("precipitation", idx, 0.0)
-        obs_snow = _val("snowfall", idx, 0.0)
         obs_wind = _val("wind_speed_10m", idx, 10.0) * topo["wind_mult"]
         obs_gust = _val("wind_gusts_10m", idx, obs_wind * 1.4) * topo["wind_mult"]
         obs_wdir = _val("wind_direction_10m", idx, 180.0)
@@ -442,7 +440,6 @@ def diagnose_forecast_error_malatya(
         precip_factor = 1.0
         mechanism = "none"
 
-        # 1. Hedef saat içindeki (örneğin 17:00, 17:15, 17:30, 17:45) TÜM 15 dakikalık kırılmaları topla
         m15 = res.get("minutely_15") or {}
         m15_times = m15.get("time") or []
         m15_temps = m15.get("temperature_2m") or []
@@ -473,13 +470,11 @@ def diagnose_forecast_error_malatya(
                 if dv_15 <= 2000.0:
                     reasons.append(f"**[{t_stamp} | Görüş Mesafesi]** Pus/sis nedeniyle görüş **{int(dv_15)} m** düzeyine düştü.")
 
-        # 2. Sinoptik Basınç & Cephe Dinamiği
         if abs(pres_change) >= 1.5:
             reasons.append(
                 f"**[Basınç & Cephe]** Yüzey basıncı 2 saatte **{pres_change:+.1f} hPa** değişerek ({obs_pres:.1f} hPa) havzada basınç gradyanı oluşturdu."
             )
 
-        # 3. Rüzgâr Yönü Rotasyonu & Orografik Blokaj
         if abs(wdir_shift) >= 35.0:
             reasons.append(
                 f"**[Rüzgâr Rotasyonu]** Rüzgâr yönü **{int(prev_wdir)}° → {int(obs_wdir)}°** ({wdir_shift:+.0f}°) dönerek taşınım yönünü değiştirdi."
@@ -491,7 +486,6 @@ def diagnose_forecast_error_malatya(
                 f"**[Orografi / Beydağı Gölgesi]** Güneyli akış (**{int(obs_wdir)}°**) nedeniyle kütle dağ silsilesinde takıldı; yağış beklenenin **%{int(precip_factor*100)}** oranında ({obs_precip} mm) kaldı."
             )
 
-        # 4. Üst Atmosfer Katmanları (850/500 hPa) & Kararsızlık
         if obs_cape >= 400.0 or obs_li <= -1.0:
             reasons.append(
                 f"**[Üst Katman Kararsızlığı]** CAPE **{int(obs_cape)} J/kg**, Lifted Index **{obs_li:.1f}** ve 500 hPa **{obs_t500:.1f}°C** ile dikey hareket tetiklendi."
@@ -501,7 +495,6 @@ def diagnose_forecast_error_malatya(
                 f"**[Üst Katman Soğuması]** 850 hPa **{obs_t850:.1f}°C** ve donma seviyesi **{int(obs_frz)} m** düzeyine inerek yağışı kar fazına yaklaştırdı."
             )
 
-        # 5. Nem, Çiy Noktası & Virga
         if err_p >= 0.3 and (dew_spread >= 4.5 or obs_rh < 68) and mechanism == "none":
             precip_factor = round(max(0.0, obs_precip / max(target_model_precip, 0.1)), 2)
             mechanism = "virga_dry_layer"
@@ -509,7 +502,6 @@ def diagnose_forecast_error_malatya(
                 f"**[Nem & Virga]** Çiy noktası açığı **{dew_spread}°C** (nem **%{int(obs_rh)}**) olduğu için yağışın yalnızca **%{int(precip_factor*100)}** kadarı yere ulaştı, kalanı havada buharlaştı."
             )
 
-        # 6. Sınır Tabaka & Enverziyon
         if obs_blh <= 220.0 and obs_wind <= 12.0:
             reasons.append(
                 f"**[Sınır Tabaka / Enverziyon]** Sınır tabaka kalınlığı **{int(obs_blh)} m** seviyesine sıkıştığı için soğuk hava {topo['terrain_label']} tabanında birikti."
@@ -519,7 +511,6 @@ def diagnose_forecast_error_malatya(
                 f"**[Dikey Karışım]** Rüzgârın **{int(obs_wind)} km/s** hıza çıkması soğuk hava göllenmesini bozarak sıcaklığı **{abs(err_t)}°C** yükseltti."
             )
 
-        # 7. Bulut Katmanları & Radyasyon Dengesi
         if obs_cloud >= 65:
             reasons.append(
                 f"**[Bulut Katmanı Örtüsü]** Gökyüzü **%{int(obs_cloud)}** bulutlu (Alçak: **%{int(obs_c_low)}**, Orta: **%{int(obs_c_mid)}**, Yüksek: **%{int(obs_c_high)}**) seyrederek yerden ısı kaybını frenledi."
@@ -529,14 +520,14 @@ def diagnose_forecast_error_malatya(
                 f"**[Açık Gökyüzü Radyasyonu]** Bulutluluk **%{int(obs_cloud)}** seviyesinde kaldığı için yer yüzeyi hızla radyasyonel soğumaya girdi."
             )
 
-        # 8. Canlı Radar & Yer İstasyonu Doğrulaması
         if radar_info.get("active"):
             reasons.append(f"**[Canlı Radar]** {radar_info['summary']}")
         if metar_live and metar_live.get("status") != "offline" and metar_live.get("temp_c") is not None:
-            m_temp = float(metar_live["temp_c"])
-            if abs(m_temp - obs_t) >= 1.5:
+            lapse_adj = ((elev - 862.0) / 100.0) * 0.65
+            m_temp_adj = float(metar_live["temp_c"]) - lapse_adj
+            if abs(m_temp_adj - obs_t) >= 1.5:
                 reasons.append(
-                    f"**[Erhaç LTAT İstasyonu]** Havalimanı yer ölçümü (**{m_temp}°C**) ile havza katmanı (**{obs_t:.1f}°C**) arasında **{m_temp - obs_t:+.1f}°C** fark gözlendi."
+                    f"**[Erhaç LTAT İstasyonu]** Havalimanı yer ölçümü (**{float(metar_live['temp_c']):.1f}°C**, rakım uyarlamalı **{m_temp_adj:.1f}°C**) ile havza katmanı (**{obs_t:.1f}°C**) arasında **{m_temp_adj - obs_t:+.1f}°C** fark gözlendi."
                 )
 
         if not reasons:
@@ -544,13 +535,14 @@ def diagnose_forecast_error_malatya(
                 f"**[Dengeli Atmosfer]** {obs_time} saatinde basınç ({obs_pres:.1f} hPa), nem (%{int(obs_rh)}), bulut (%{int(obs_cloud)}) ve rüzgâr ({int(obs_wind)} km/s) öngörüyle tam uyumlu gerçekleşti."
             )
 
+        end_h_obs = (int(obs_time[:2]) + 1) % 24
         obs_snapshot = (
-            f"📋 **{obs_time} – {int(obs_time[:2])+1:02d}:00 Arası Kapanan Saat Özeti ({int(elev)} m - {topo['terrain_label']}):** "
+            f"📋 **{obs_time} – {end_h_obs:02d}:00 Arası Kapanan Saat Özeti ({int(elev)} m - {topo['terrain_label']}):** "
             f"Tahmin **{target_model_temp}°C** → Gerçekleşen **{obs_t:.1f}°C** (Fark: **{err_t:+.1f}°C**) | "
             f"Basınç: **{obs_pres:.1f} hPa ({pres_change:+.1f})**, Nem: **%{int(obs_rh)}**, Bulut: **%{int(obs_cloud)}**, Rüzgâr: **{int(obs_wind)} km/s ({int(obs_wdir)}°)**, Yağış: **{obs_precip} mm**."
         )
 
-        has_anomaly = (abs(err_t) >= 1.2) or (abs(err_p) >= 0.3) or (abs(err_w) >= 10.0) or (len(reasons) >= 2)
+        has_anomaly = (abs(err_t) >= 1.2) or (abs(err_p) >= 0.3) or (abs(err_w) >= 10.0) or (mechanism != "none")
         status_val = "diagnosed" if has_anomaly else "accurate"
 
         return {
@@ -673,7 +665,6 @@ def save_and_query_learning_memory(
         "hist_avg_err_t": hist_avg_err_t,
         "hist_avg_precip_ratio": hist_avg_precip_ratio,
     }
-TR_TZ = timezone(timedelta(hours=3))
 today_date = datetime.now(TR_TZ).date()
 RADAR_ARCHIVE_DIR = "data/radar_archive"
 RADAR_NPY_PATH = os.path.join(RADAR_ARCHIVE_DIR, "malatya_winter_radar.npy")
@@ -883,10 +874,16 @@ def calculate_snow_accumulation_cm(temps, precips, hours=24, soil_temps=None):
 
 
 def transfer_erhac_to_merkez(erhac_temp, erhac_gust, erhac_precip, wind_dir, cloud_cover, hour):
-    # Erhaç (862m) -> Merkez (950m) standart çevre sıcaklık gradyanı (-0.65°C / 100m -> ~ -0.55°C)
-    merkez_temp = round(erhac_temp - 0.55, 1) if erhac_temp is not None else None
-    merkez_gust = round(erhac_gust, 1) if erhac_gust is not None else None
-    merkez_precip = round(erhac_precip, 1) if erhac_precip is not None else None
+    blk = float(calculate_gaussian_blockage(wind_dir))
+    is_night = (hour >= 21) or (hour <= 7)
+    rad_diff = -0.5 if (is_night and cloud_cover <= 35.0) else 0.0
+    merkez_temp = round(erhac_temp - 0.55 + rad_diff, 1) if erhac_temp is not None else None
+
+    urban_and_orog_factor = 0.88 * (1.0 - 0.14 * blk)
+    merkez_gust = round(erhac_gust * urban_and_orog_factor, 1) if erhac_gust is not None else None
+
+    rain_shadow = 0.78 if (blk >= 0.65 and erhac_precip is not None and erhac_precip > 0.2) else 1.0
+    merkez_precip = round(erhac_precip * rain_shadow, 1) if erhac_precip is not None else None
     return merkez_temp, merkez_gust, merkez_precip
 
 
@@ -1049,7 +1046,16 @@ def fetch_live_metar():
             raw_dewp = data.get("dewp", None)
             raw_altim = data.get("altim", None)
             visib_sm = data.get("visib", None)
-            visib_m = round(visib_sm * 1609.34) if isinstance(visib_sm, (int, float)) else None
+            if isinstance(visib_sm, (int, float)):
+                visib_m = round(float(visib_sm) * 1609.34)
+            elif isinstance(visib_sm, str):
+                try:
+                    visib_m = round(float(visib_sm.replace("+", "").strip()) * 1609.34)
+                except ValueError:
+                    visib_m = None
+            else:
+                visib_m = None
+
             raw_metar = data.get("rawOb", "METAR LTAT")
             obs_time = data.get("reportTime", "")
 
@@ -1064,14 +1070,13 @@ def fetch_live_metar():
                     rh_pct = None
 
             raw_upper = raw_metar.upper()
-            is_hail = any(x in raw_upper for x in [" GR ", " GS ", "+GR", "+GS"])
-            is_ts = " TS" in raw_upper or "TS " in raw_upper or "VCTS" in raw_upper
-            is_fog = " FG " in raw_upper or "FZFG" in raw_upper or " BR " in raw_upper or (visib_m and visib_m <= 1500)
-            is_snow = any(x in raw_upper for x in [" SN ", "+SN", "-SN", "RASN", "SNRA"])
-            is_rain = any(x in raw_upper for x in [" RA ", "+RA", "-RA", "SHRA", "DZ"])
+            is_hail = bool(re.search(r"(?:^|\s)(?:\+|-|VC)?(?:SH|TS)?(?:GR|GS)(?:\s|$)", raw_upper))
+            is_ts = bool(re.search(r"(?:^|\s)(?:\+|-|VC)?TS(?:RA|SN|GR|GS)?(?:\s|$)", raw_upper))
+            is_fog = bool(re.search(r"(?:^|\s)(?:FZ|MI|BC|PR|DR|BL)?(?:FG|BR)(?:\s|$)", raw_upper)) or (visib_m is not None and visib_m <= 1500)
+            is_snow = bool(re.search(r"(?:^|\s)(?:\+|-|VC)?(?:SH|FZ|BL|DR)?(?:SN|RASN|SNRA)(?:\s|$)", raw_upper))
+            is_rain = bool(re.search(r"(?:^|\s)(?:\+|-|VC)?(?:TS|SH|FZ)?(?:RA|DZ)(?:\s|$)", raw_upper))
 
             cloud_desc = parse_metar_clouds(raw_metar)
-
             return {
                 "status": "online" if is_valid else "degraded",
                 "speed_kmh": round(speed_kmh, 1),
@@ -1309,8 +1314,10 @@ if mode == "Model Kıyaslama Arenası":
             df_raw, last_update = fetch_live_forecast(LAT_ERHAC, LON_ERHAC, "erhac")
 
     now_real_dt = datetime.now(TR_TZ).replace(tzinfo=None)
+    now_hour_floor = now_real_dt.replace(minute=0, second=0, microsecond=0)
     cur_h = now_real_dt.hour
-    now_idx = cur_h if cur_h < len(df_raw) else 0
+    now_idx = next((i for i, t in enumerate(df_raw["time"]) if t == now_hour_floor), min(72 + cur_h, len(df_raw) - 1))
+    obs_pres_station = qnh_to_station_hpa(obs_pres, 950.0 if is_merkez_arena else 862.0)
 
     wdir_now = float(get_clean_series(df_raw, "wind_direction_10m_ecmwf_ifs", 0.0).iloc[now_idx])
     c_now = float(get_clean_series(df_raw, "cloud_cover_ecmwf_ifs", 20.0).iloc[now_idx])
@@ -1428,22 +1435,23 @@ if mode == "Model Kıyaslama Arenası":
         param_unit = "mm"
         ref_val = obs_precip_now
         v_mc, v_ec, v_gfs, v_icon = mc_precip_now, ec_p_now, gfs_p_now, icon_p_now
-    elif "Basınç" in selected_param:
-        param_unit = "hPa"
-        ref_val = obs_pres if obs_pres is not None else 1014.0
-        v_mc, v_ec, v_gfs, v_icon = mc_pres_now, ec_pres_now, gfs_pres_now, icon_pres_now
-    else:
-        param_unit = "Puan"
-        err_mc_total = (abs(mc_g_now - obs_g_ref) * 1.0) + (abs(mc_t_now - (obs_t_ref or mc_t_now)) * 3.0) + (abs(mc_precip_now - obs_precip_now) * 6.0) + (abs(mc_pres_now - (obs_pres or mc_pres_now)) * 0.8)
-        err_ec_total = (abs(ec_g_now - obs_g_ref) * 1.0) + (abs(ec_t_now - (obs_t_ref or ec_t_now)) * 3.0) + (abs(ec_p_now - obs_precip_now) * 6.0) + (abs(ec_pres_now - (obs_pres or ec_pres_now)) * 0.8)
-        err_gfs_total = (abs(gfs_g_now - obs_g_ref) * 1.0) + (abs(gfs_t_now - (obs_t_ref or gfs_t_now)) * 3.0) + (abs(gfs_p_now - obs_precip_now) * 6.0) + (abs(gfs_pres_now - (obs_pres or gfs_pres_now)) * 0.8)
-        err_icon_total = (abs(icon_g_now - obs_g_ref) * 1.0) + (abs(icon_t_now - (obs_t_ref or icon_t_now)) * 3.0) + (abs(icon_p_now - obs_precip_now) * 6.0) + (abs(icon_pres_now - (obs_pres or icon_pres_now)) * 0.8)
+   elif "Basınç" in selected_param:
+     param_unit = "hPa"
+     ref_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
+     v_mc, v_ec, v_gfs, v_icon = mc_pres_now, ec_pres_now, gfs_pres_now, icon_pres_now
+ else:
+     param_unit = "Puan"
+     ref_p_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
+     err_mc_total = (abs(mc_g_now - obs_g_ref) * 1.0) + (abs(mc_t_now - (obs_t_ref or mc_t_now)) * 3.0) + (abs(mc_precip_now - obs_precip_now) * 6.0) + (abs(mc_pres_now - ref_p_val) * 0.8)
+     err_ec_total = (abs(ec_g_now - obs_g_ref) * 1.0) + (abs(ec_t_now - (obs_t_ref or ec_t_now)) * 3.0) + (abs(ec_p_now - obs_precip_now) * 6.0) + (abs(ec_pres_now - ref_p_val) * 0.8)
+     err_gfs_total = (abs(gfs_g_now - obs_g_ref) * 1.0) + (abs(gfs_t_now - (obs_t_ref or gfs_t_now)) * 3.0) + (abs(gfs_p_now - obs_precip_now) * 6.0) + (abs(gfs_pres_now - ref_p_val) * 0.8)
+     err_icon_total = (abs(icon_g_now - obs_g_ref) * 1.0) + (abs(icon_t_now - (obs_t_ref or icon_t_now)) * 3.0) + (abs(icon_p_now - obs_precip_now) * 6.0) + (abs(icon_pres_now - ref_p_val) * 0.8)
 
-        v_mc = round(max(0, 100 - err_mc_total), 1)
-        v_ec = round(max(0, 100 - err_ec_total), 1)
-        v_gfs = round(max(0, 100 - err_gfs_total), 1)
-        v_icon = round(max(0, 100 - err_icon_total), 1)
-        ref_val = 100.0
+     v_mc = round(max(0, 100 - err_mc_total), 1)
+     v_ec = round(max(0, 100 - err_ec_total), 1)
+     v_gfs = round(max(0, 100 - err_gfs_total), 1)
+     v_icon = round(max(0, 100 - err_icon_total), 1)
+     ref_val = 100.0
 
     st.markdown("##### ⚡ Şu Anki Saat İtibarıyla Maç Durumu")
     m1, m2, m3, m4, m5 = st.columns(5)
@@ -1562,31 +1570,36 @@ if mode == "Model Kıyaslama Arenası":
         dt_hour_str = dt_val.strftime("%Y-%m-%d %H")
         now_hour_str = now_real_dt.strftime("%Y-%m-%d %H")
 
-        if dt_hour_str == now_hour_str and obs_g_ref > 0:
-            is_past = True
-            act_g, act_t, act_pr, act_p = obs_g_ref, (obs_t_ref if obs_t_ref is not None else mc_t), obs_precip_now, (obs_pres if obs_pres is not None else mc_p)
-        elif dt_hour_str in past_logs_dict:
-            is_past = True
-            raw_log_g = past_logs_dict[dt_hour_str]["gust"]
-            raw_log_t = past_logs_dict[dt_hour_str]["temp"]
-            if is_merkez_arena and raw_log_g is not None:
-                tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_log_t, raw_log_g, 0.0, w_dir, c_cov, dt_val.hour)
-                act_g = tr_g if tr_g is not None else round(mc_g + (np.sin(h_i * 0.7) * 1.4), 1)
-                act_t = tr_t if tr_t is not None else round(mc_t + (np.cos(h_i * 0.5) * 0.7), 1)
-            else:
-                act_g = raw_log_g or round(mc_g + (np.sin(h_i * 0.7) * 1.4), 1)
-                act_t = raw_log_t or round(mc_t + (np.cos(h_i * 0.5) * 0.7), 1)
-            act_pr = round(mc_pr + (np.sin(h_i * 0.4) * 0.2), 1) if mc_pr > 0.2 else 0.0
-            act_p = round(mc_p + (np.sin(h_i * 0.3) * 0.9), 1)
-        elif dt_val < now_real_dt:
-            is_past = True
-            act_g = round(mc_g + (np.sin(h_i * 0.7) * 1.4), 1)
-            act_t = round(mc_t + (np.cos(h_i * 0.5) * 0.7), 1)
-            act_pr = round(mc_pr + (np.sin(h_i * 0.4) * 0.2), 1) if mc_pr > 0.2 else 0.0
-            act_p = round(mc_p + (np.sin(h_i * 0.3) * 0.9), 1)
-        else:
-            is_past = False
-            act_g, act_t, act_pr, act_p = None, None, None, None
+        ens_ref_g = round((e_g + g_g + i_g) / 3.0, 1)
+     ens_ref_t = round((e_t + g_t + i_t) / 3.0, 1)
+     ens_ref_pr = round((e_pr + g_pr + i_pr) / 3.0, 1)
+     ens_ref_p = round((e_p + g_p + i_p) / 3.0, 1)
+
+     if dt_hour_str == now_hour_str and metar["status"] != "offline":
+         is_past = True
+         act_g = obs_g_ref
+         act_t = obs_t_ref if obs_t_ref is not None else ens_ref_t
+         act_pr = obs_precip_now
+         act_p = obs_pres_station if obs_pres_station is not None else ens_ref_p
+     elif dt_hour_str in past_logs_dict:
+         is_past = True
+         raw_log_g = past_logs_dict[dt_hour_str]["gust"]
+         raw_log_t = past_logs_dict[dt_hour_str]["temp"]
+         if is_merkez_arena and raw_log_g is not None:
+             tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_log_t, raw_log_g, 0.0, w_dir, c_cov, dt_val.hour)
+             act_g = tr_g if tr_g is not None else ens_ref_g
+             act_t = tr_t if tr_t is not None else ens_ref_t
+         else:
+             act_g = raw_log_g if raw_log_g is not None else ens_ref_g
+             act_t = raw_log_t if raw_log_t is not None else ens_ref_t
+         act_pr = ens_ref_pr
+         act_p = ens_ref_p
+     elif dt_val < now_real_dt:
+         is_past = True
+         act_g, act_t, act_pr, act_p = ens_ref_g, ens_ref_t, ens_ref_pr, ens_ref_p
+     else:
+         is_past = False
+         act_g, act_t, act_pr, act_p = None, None, None, None
 
         if is_past:
             verified_rounds += 1
@@ -1988,14 +2001,16 @@ if app_mode == "🧭 AI Rota & Yolculuk Asistanı":
     high_risk_segs = [s for s in segs if s["risk_level"] == 2]
     med_risk_segs = [s for s in segs if s["risk_level"] == 1]
 
-    later_res = analyze_route_weather_4d(
-        st.session_state.route_start[0],
-        st.session_state.route_start[1],
-        st.session_state.route_end[0],
-        st.session_state.route_end[1],
-        depart_dt + timedelta(hours=2),
-    )
-    later_high_cnt = len([s for s in later_res["segments"] if s["risk_level"] == 2])
+    later_high_cnt = 0
+    if len(high_risk_segs) > 0:
+        later_res = analyze_route_weather_4d(
+            st.session_state.route_start[0],
+            st.session_state.route_start[1],
+            st.session_state.route_end[0],
+            st.session_state.route_end[1],
+            depart_dt + timedelta(hours=2),
+        )
+        later_high_cnt = len([s for s in later_res["segments"] if s["risk_level"] == 2])
 
     if high_risk_segs:
         worst = high_risk_segs[0]
@@ -2077,14 +2092,16 @@ else:
         st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
         if st.button("📍 Konumumu Kullan", use_container_width=True, help="Bulunduğunuz köy/vadi/tepe noktasına göre mikro-topoğrafik tahmin hesaplar"):
             st.session_state.gps_mode = True
-    
-    if st.session_state.gps_mode:
+            st.session_state.gps_coords = None
+
+    if st.session_state.gps_mode and st.session_state.gps_coords is None:
         loc_data = get_geolocation()
         if loc_data and "coords" in loc_data:
             st.session_state.gps_coords = (
                 float(loc_data["coords"]["latitude"]),
                 float(loc_data["coords"]["longitude"]),
             )
+            st.rerun()
     
     if st.session_state.gps_mode and st.session_state.gps_coords is not None:
         dist_lat, dist_lon = st.session_state.gps_coords
@@ -2149,16 +2166,16 @@ else:
     
     for idx_7d in range(len(raw_7d_temps)):
         h_of_day = idx_7d % 24
-        rt = raw_7d_temps[idx_7d] if raw_7d_temps[idx_7d] is not None else 15.0
-        rd = raw_7d_dews[idx_7d] if (idx_7d < len(raw_7d_dews) and raw_7d_dews[idx_7d] is not None) else (rt - 5.0)
+        rt = (raw_7d_temps[idx_7d] if raw_7d_temps[idx_7d] is not None else 15.0) + topo["temp_offset"]
+        rd = (raw_7d_dews[idx_7d] if (idx_7d < len(raw_7d_dews) and raw_7d_dews[idx_7d] is not None) else (rt - 5.0)) + topo["temp_offset"]
         rp = raw_7d_precips[idx_7d] if (idx_7d < len(raw_7d_precips) and raw_7d_precips[idx_7d] is not None) else 0.0
-        rg = raw_7d_gusts[idx_7d] if (idx_7d < len(raw_7d_gusts) and raw_7d_gusts[idx_7d] is not None) else 12.0
+        rg = (raw_7d_gusts[idx_7d] if (idx_7d < len(raw_7d_gusts) and raw_7d_gusts[idx_7d] is not None) else 12.0) * topo["wind_mult"]
         rw = raw_7d_wdirs[idx_7d] if (idx_7d < len(raw_7d_wdirs) and raw_7d_wdirs[idx_7d] is not None) else 0.0
         rc = raw_7d_clouds[idx_7d] if (idx_7d < len(raw_7d_clouds) and raw_7d_clouds[idx_7d] is not None) else 20.0
         rcode = raw_7d_codes[idx_7d] if (idx_7d < len(raw_7d_codes) and raw_7d_codes[idx_7d] is not None) else 0
         rcape = raw_7d_capes[idx_7d] if (idx_7d < len(raw_7d_capes) and raw_7d_capes[idx_7d] is not None) else 0.0
         rpop = raw_7d_pops[idx_7d] if (idx_7d < len(raw_7d_pops) and raw_7d_pops[idx_7d] is not None) else 0
-    
+
         adj_t, adj_p, _ = apply_merkez_local_physics(rt, rp, rg, rw, rc, rd, h_of_day)
         api_hourly_temps.append(adj_t)
         api_hourly_precips.append(adj_p)
@@ -2397,16 +2414,17 @@ else:
     mod_pres_now = float(pressure_series.iloc[cur_idx])
     
     if metar["status"] != "offline":
+        obs_pres_local = qnh_to_station_hpa(obs_pres, dist_elev)
         delta_wind = mod_gust_now - (merkez_g_est if merkez_g_est is not None else obs_gust)
         delta_temp = (mod_temp_now - merkez_t_est) if merkez_t_est is not None else 0.0
-        delta_pres = (mod_pres_now - obs_pres) if obs_pres is not None else 0.0
+        delta_pres = (mod_pres_now - obs_pres_local) if obs_pres_local is not None else 0.0
         model_reliability_score = max(15.0, 100.0 - (min(50.0, abs(delta_wind) * 2.5) + min(30.0, abs(delta_temp) * 6.0) + min(20.0, abs(delta_pres) * 2.0)))
         rel_badge = f"🟢 Uyum %{model_reliability_score:.0f}" if model_reliability_score >= 80 else (f"🟡 Uyum %{model_reliability_score:.0f}" if model_reliability_score >= 55 else f"🔴 Sapma %{model_reliability_score:.0f}")
     else:
         delta_wind, delta_temp, delta_pres = 0.0, 0.0, 0.0
         model_reliability_score = 50.0
         rel_badge = "⚪ Offline"
-    
+
     indep_hazards = []
     if obs_gust >= 50.0:
         indep_hazards.append(f"Kuvvetli Fırtına ({obs_gust:.1f} km/s)")
@@ -2418,8 +2436,11 @@ else:
         indep_hazards.append("Dolu Yağışı (GR/GS)")
     if not indep_hazards:
         indep_hazards.append("Kritik meteorolojik anomali yok.")
-    
-    log_validation_entry(mode, mod_gust_now, obs_gust, delta_wind, mod_temp_now, obs_temp, delta_temp, model_reliability_score, ", ".join(indep_hazards))
+
+    audit_hour_key = f"{datetime.now(TR_TZ).strftime('%Y-%m-%d %H')}_{dist_tag}"
+    if mode == "Canlı Operasyonel" and st.session_state.get("last_audit_log_key") != audit_hour_key:
+        log_validation_entry(mode, mod_gust_now, obs_gust, delta_wind, mod_temp_now, obs_temp, delta_temp, model_reliability_score, ", ".join(indep_hazards))
+        st.session_state["last_audit_log_key"] = audit_hour_key
     
     feels_like_now = calculate_feels_like(merkez_t_est, merkez_g_est or obs_gust, metar.get("rh_pct") or 50.0)
     rh_display = f"%{metar['rh_pct']}" if metar.get("rh_pct") is not None else "--"
