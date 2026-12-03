@@ -1570,7 +1570,7 @@ if mode == "Model Kıyaslama Arenası":
         dt_hour_str = dt_val.strftime("%Y-%m-%d %H")
         now_hour_str = now_real_dt.strftime("%Y-%m-%d %H")
 
-                ens_ref_g = round((e_g + g_g + i_g) / 3.0, 1)
+        ens_ref_g = round((e_g + g_g + i_g) / 3.0, 1)
         ens_ref_t = round((e_t + g_t + i_t) / 3.0, 1)
         ens_ref_pr = round((e_pr + g_pr + i_pr) / 3.0, 1)
         ens_ref_p = round((e_p + g_p + i_p) / 3.0, 1)
