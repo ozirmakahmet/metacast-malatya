@@ -1439,7 +1439,7 @@ if mode == "Model Kıyaslama Arenası":
         param_unit = "hPa"
         ref_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
         v_mc, v_ec, v_gfs, v_icon = mc_pres_now, ec_pres_now, gfs_pres_now, icon_pres_now
- else:
+    else:
      param_unit = "Puan"
      ref_p_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
      err_mc_total = (abs(mc_g_now - obs_g_ref) * 1.0) + (abs(mc_t_now - (obs_t_ref or mc_t_now)) * 3.0) + (abs(mc_precip_now - obs_precip_now) * 6.0) + (abs(mc_pres_now - ref_p_val) * 0.8)
