@@ -2134,14 +2134,13 @@ else:
         )
     
         with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
-        with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
-            df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
-            daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon)
-            if df_raw is not None and not df_raw.empty:
-                for t_col in [c for c in df_raw.columns if c.startswith(("temperature_2m", "dew_point_2m"))]:
-                    df_raw[t_col] = df_raw[t_col] + topo["temp_offset"]
-                for w_col in [c for c in df_raw.columns if c.startswith(("wind_speed_10m", "wind_gusts_10m"))]:
-                    df_raw[w_col] = df_raw[w_col] * topo["wind_mult"]
+        df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
+        daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon)
+        if df_raw is not None and not df_raw.empty:
+            for t_col in [c for c in df_raw.columns if c.startswith(("temperature_2m", "dew_point_2m"))]:
+                df_raw[t_col] = df_raw[t_col] + topo["temp_offset"]
+            for w_col in [c for c in df_raw.columns if c.startswith(("wind_speed_10m", "wind_gusts_10m"))]:
+                df_raw[w_col] = df_raw[w_col] * topo["wind_mult"]
     
     available_dates = sorted(df_raw["time"].dt.date.unique())
     if "current_date" not in st.session_state or st.session_state.current_date not in available_dates:
