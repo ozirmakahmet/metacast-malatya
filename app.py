@@ -2134,7 +2134,7 @@ else:
         )
     
         with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
-        df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
+            df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
         daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon)
         if df_raw is not None and not df_raw.empty:
             for t_col in [c for c in df_raw.columns if c.startswith(("temperature_2m", "dew_point_2m"))]:
