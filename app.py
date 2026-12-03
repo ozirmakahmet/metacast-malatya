@@ -2134,6 +2134,7 @@ else:
         )
     
         with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
+            with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
         df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
         st.write(df_raw.columns.tolist())
         daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon)
