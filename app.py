@@ -1935,7 +1935,7 @@ if app_mode == "🧭 AI Rota & Yolculuk Asistanı":
     with st.spinner("Yapay zekâ güzergâh topografyasını ve saatlik hava katmanlarını hesaplıyor..."):
         route_res = analyze_route_weather_4d(
             st.session_state.route_start[0],
-            st.session_state.route_start[1]
+            st.session_state.route_start[1],
             st.session_state.route_end[0],
             st.session_state.route_end[1],
             depart_dt,
