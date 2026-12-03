@@ -1440,12 +1440,12 @@ if mode == "Model Kıyaslama Arenası":
         ref_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
         v_mc, v_ec, v_gfs, v_icon = mc_pres_now, ec_pres_now, gfs_pres_now, icon_pres_now
     else:
-     param_unit = "Puan"
-     ref_p_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
-     err_mc_total = (abs(mc_g_now - obs_g_ref) * 1.0) + (abs(mc_t_now - (obs_t_ref or mc_t_now)) * 3.0) + (abs(mc_precip_now - obs_precip_now) * 6.0) + (abs(mc_pres_now - ref_p_val) * 0.8)
-     err_ec_total = (abs(ec_g_now - obs_g_ref) * 1.0) + (abs(ec_t_now - (obs_t_ref or ec_t_now)) * 3.0) + (abs(ec_p_now - obs_precip_now) * 6.0) + (abs(ec_pres_now - ref_p_val) * 0.8)
-     err_gfs_total = (abs(gfs_g_now - obs_g_ref) * 1.0) + (abs(gfs_t_now - (obs_t_ref or gfs_t_now)) * 3.0) + (abs(gfs_p_now - obs_precip_now) * 6.0) + (abs(gfs_pres_now - ref_p_val) * 0.8)
-     err_icon_total = (abs(icon_g_now - obs_g_ref) * 1.0) + (abs(icon_t_now - (obs_t_ref or icon_t_now)) * 3.0) + (abs(icon_p_now - obs_precip_now) * 6.0) + (abs(icon_pres_now - ref_p_val) * 0.8)
+        param_unit = "Puan"
+        ref_p_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
+        err_mc_total = (abs(mc_g_now - obs_g_ref) * 1.0) + (abs(mc_t_now - (obs_t_ref or mc_t_now)) * 3.0) + (abs(mc_precip_now - obs_precip_now) * 6.0) + (abs(mc_pres_now - ref_p_val) * 0.8)
+        err_ec_total = (abs(ec_g_now - obs_g_ref) * 1.0) + (abs(ec_t_now - (obs_t_ref or ec_t_now)) * 3.0) + (abs(ec_p_now - obs_precip_now) * 6.0) + (abs(ec_pres_now - ref_p_val) * 0.8)
+        err_gfs_total = (abs(gfs_g_now - obs_g_ref) * 1.0) + (abs(gfs_t_now - (obs_t_ref or gfs_t_now)) * 3.0) + (abs(gfs_p_now - obs_precip_now) * 6.0) + (abs(gfs_pres_now - ref_p_val) * 0.8)
+        err_icon_total = (abs(icon_g_now - obs_g_ref) * 1.0) + (abs(icon_t_now - (obs_t_ref or icon_t_now)) * 3.0) + (abs(icon_p_now - obs_precip_now) * 6.0) + (abs(icon_pres_now - ref_p_val) * 0.8)
 
      v_mc = round(max(0, 100 - err_mc_total), 1)
      v_ec = round(max(0, 100 - err_ec_total), 1)
