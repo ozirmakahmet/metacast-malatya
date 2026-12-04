@@ -315,60 +315,347 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
 
 
 @st.cache_data(ttl=60)
-def analyze_live_radar_echo_malatya(lat: float, lon: float):
-    """RainViewer canlı radar haritasından Malatya çevresindeki yağış kütlesini analiz eder."""
-    try:
-        rv = requests.get("https://api.rainviewer.com/public/weather-maps.json", timeout=5).json()
-        past_frames = rv.get("radar", {}).get("past", [])
-        if len(past_frames) < 2:
-            return {"active": False, "summary": "Radar karesi bekleniyor.", "echo_type": "none", "trend": "stable"}
 
-        f_curr = past_frames[-1]
-        ts_str = datetime.fromtimestamp(f_curr["time"], tz=TR_TZ).strftime("%H:%M")
+@st.cache_data(ttl=86400)
+def load_rainviewer_universal_blue_palette():
+    """
+    RainViewer'ın yayımladığı resmî Universal Blue RGBA renk tablosunu
+    yükler ve renkleri dBZ değerleriyle eşleştirir.
+    """
+    import csv
 
-        zoom = 7
-        n = 2 ** zoom
-        xtile = int((lon + 180.0) / 360.0 * n)
-        lat_rad = math.radians(lat)
-        ytile = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
+    palette_url = (
+        "https://www.rainviewer.com/files/"
+        "rainviewer_api_colors_table.csv"
+    )
 
-        offsets = {"Merkez": (0, 0), "Kuzey": (0, -1), "Güney": (0, 1), "Batı": (-1, 0), "Doğu": (1, 0)}
-        echo_bytes = {}
-        for name, (dx, dy) in offsets.items():
-            tile_url = f"https://tilecache.rainviewer.com{f_curr['path']}/256/{zoom}/{xtile+dx}/{ytile+dy}/2/1_1.png"
-            r_tile = requests.get(tile_url, timeout=3)
-            echo_bytes[name] = len(r_tile.content) if r_tile.status_code == 200 else 0
+    response = requests.get(palette_url, timeout=10)
+    response.raise_for_status()
 
-        center_sig = echo_bytes["Merkez"]
-        max_dir = max(echo_bytes, key=echo_bytes.get)
-        max_sig = echo_bytes[max_dir]
+    rows = csv.reader(response.text.splitlines())
+    header = next(rows)
 
-        if max_sig < 1200:
-            return {
-                "active": False,
-                "time": ts_str,
-                "summary": f"Saat {ts_str} itibarıyla radar menzilinde aktif yağış kütlesi yok.",
-                "echo_type": "clear",
-                "trend": "stable",
-            }
+    color_index = header.index("Universal Blue")
+    palette = {}
+    previous_dbz = None
 
-        active_sectors = sum(1 for v in echo_bytes.values() if v >= 1500)
-        echo_type = "front_band" if active_sectors >= 3 else "convective_cell"
-        shape_desc = "geniş cephe bandı" if echo_type == "front_band" else f"{max_dir} yönünde yoğunlaşan lokal konvektif hücre"
+    for row in rows:
+        if len(row) <= color_index:
+            continue
 
-        return {
-            "active": True,
-            "time": ts_str,
-            "summary": f"Saat {ts_str} canlı radar taramasında {shape_desc} tespit edildi (Sinyal yoğunluğu: {max_sig} B).",
-            "echo_type": echo_type,
-            "dominant_dir": max_dir,
-            "center_sig": center_sig,
-        }
-    except Exception:
-        return {"active": False, "summary": "Canlı radar akışına geçici olarak ulaşılamadı.", "echo_type": "unknown", "trend": "stable"}
+        dbz = int(float(row[0]))
+
+        # CSV'de yağmur tablosundan kar tablosuna geçişi durdur.
+        if previous_dbz is not None and dbz < previous_dbz:
+            break
+
+        previous_dbz = dbz
+
+        color_hex = row[color_index].strip().lstrip("#")
+
+        if len(color_hex) != 8:
+            continue
+
+        if color_hex == "00000000":
+            continue
+
+        rgba = tuple(
+            int(color_hex[i:i + 2], 16)
+            for i in (0, 2, 4, 6)
+        )
+
+        palette[rgba] = dbz
+
+    if not palette:
+        raise ValueError("RainViewer renk tablosu çözümlenemedi.")
+
+    return palette
 
 
 @st.cache_data(ttl=60)
+def analyze_live_radar_echo_malatya(lat: float, lon: float):
+    """
+    RainViewer radar verisini RGBA piksel değerlerinden çözümler.
+
+    Sadece radar yansıtırlığını (dBZ) inceler.
+    Yağış miktarı, yağış türü, cephe veya konvektif hücre
+    teşhisi üretmez.
+    """
+
+    from io import BytesIO
+    from PIL import Image
+
+    try:
+        # Koordinat kontrolü
+        if not (
+            math.isfinite(lat)
+            and math.isfinite(lon)
+            and -90 <= lat <= 90
+            and -180 <= lon <= 180
+        ):
+            raise ValueError("Geçersiz koordinat.")
+
+        # 1. Radar kare bilgilerini al
+        metadata_url = (
+            "https://api.rainviewer.com/public/weather-maps.json"
+        )
+
+        response = requests.get(metadata_url, timeout=10)
+        response.raise_for_status()
+
+        rv = response.json()
+
+        frames = rv.get("radar", {}).get("past", [])
+        host = rv.get("host")
+
+        if not frames or not host:
+            return {
+                "active": False,
+                "status": "unknown",
+                "summary": "Radar kare bilgisi mevcut değil.",
+                "echo_type": "unclassified",
+                "trend": "unknown",
+            }
+
+        frame = frames[-1]
+
+        if "path" not in frame or "time" not in frame:
+            raise ValueError("Radar kare metadata bilgisi eksik.")
+
+        frame_time = datetime.fromtimestamp(
+            int(frame["time"]),
+            tz=TR_TZ
+        )
+
+        frame_time_str = frame_time.strftime("%Y-%m-%d %H:%M")
+
+        # Bu zaman, RainViewer'ın kare üretim zamanıdır;
+        # kesin radar ölçüm zamanı olduğu varsayılmaz.
+
+        # 2. Resmî renk tablosunu yükle
+        palette = load_rainviewer_universal_blue_palette()
+
+        # 3. Koordinat merkezli radar karosunu indir
+        zoom = 7
+        tile_size = 256
+
+        radar_url = (
+            f"{host}{frame['path']}/"
+            f"{tile_size}/{zoom}/"
+            f"{lat:.5f}/{lon:.5f}/2/0_0.png"
+        )
+
+        radar_response = requests.get(
+            radar_url,
+            timeout=10
+        )
+        radar_response.raise_for_status()
+
+        radar_image = Image.open(
+            BytesIO(radar_response.content)
+        ).convert("RGBA")
+
+        radar_array = np.asarray(radar_image)
+
+        if radar_array.shape != (256, 256, 4):
+            raise ValueError("Radar görüntüsü beklenen boyutta değil.")
+
+        # 4. Radar kapsama katmanını indir
+        coverage_url = (
+            f"{host}/v2/coverage/0/"
+            f"{tile_size}/{zoom}/"
+            f"{lat:.5f}/{lon:.5f}/0/0_0.png"
+        )
+
+        coverage_response = requests.get(
+            coverage_url,
+            timeout=10
+        )
+        coverage_response.raise_for_status()
+
+        coverage_image = Image.open(
+            BytesIO(coverage_response.content)
+        ).convert("RGBA")
+
+        coverage_array = np.asarray(coverage_image)
+
+        if coverage_array.shape != (256, 256, 4):
+            raise ValueError("Radar kapsama görüntüsü hatalı.")
+
+        # RainViewer dokümantasyonuna göre:
+        # Şeffaf alan = radar kapsaması mevcut
+        # Siyah alan = radar kapsaması mevcut değil
+        coverage_mask = coverage_array[:, :, 3] == 0
+
+        # 5. Yaklaşık 12-15 km çevredeki alanı seç
+        center_x = 128
+        center_y = 128
+        radius_px = 12
+
+        yy, xx = np.ogrid[:256, :256]
+
+        area_mask = (
+            (xx - center_x) ** 2
+            + (yy - center_y) ** 2
+        ) <= radius_px ** 2
+
+        # Merkez noktasında kapsama yoksa
+        # çevredeki verilerle merkez için teşhis üretme.
+        if not coverage_mask[center_y, center_x]:
+            return {
+                "active": False,
+                "status": "no_coverage",
+                "summary": (
+                    f"{frame_time_str} radar karesinde "
+                    "hedef koordinatta radar kapsaması bulunmuyor."
+                ),
+                "echo_type": "unclassified",
+                "trend": "unknown",
+                "source": "RainViewer",
+            }
+
+        valid_area = area_mask & coverage_mask
+
+        valid_count = int(np.count_nonzero(valid_area))
+        total_count = int(np.count_nonzero(area_mask))
+
+        if valid_count < total_count * 0.50:
+            return {
+                "active": False,
+                "status": "insufficient_coverage",
+                "summary": (
+                    "İncelenen çevrenin yeterli bölümünde "
+                    "radar kapsaması bulunmadığından "
+                    "yansıtırlık değerlendirmesi yapılamadı."
+                ),
+                "echo_type": "unclassified",
+                "trend": "unknown",
+                "source": "RainViewer",
+            }
+
+        # 6. Radar görüntüsündeki gerçek RGBA renklerini çöz
+        radar_alpha = radar_array[:, :, 3]
+
+        echo_mask = (
+            valid_area
+            & (radar_alpha > 0)
+        )
+
+        echo_pixels = radar_array[echo_mask]
+
+        if echo_pixels.size == 0:
+            return {
+                "active": False,
+                "status": "no_echo",
+                "summary": (
+                    f"{frame_time_str} tarihli radar karesinde "
+                    "incelenen ve kapsama bulunan alanda "
+                    "renk kodlu radar yansıtırlık ekosu saptanmadı."
+                ),
+                "echo_type": "unclassified",
+                "trend": "unknown",
+                "coverage_pixels": valid_count,
+                "source": "RainViewer",
+            }
+
+        # Renkleri tam eşleşmeyle çöz.
+        # Yaklaşık renk eşleştirmesi yapılmaz.
+        unique_colors, color_counts = np.unique(
+            echo_pixels,
+            axis=0,
+            return_counts=True
+        )
+
+        dbz_values = []
+        unmatched_pixels = 0
+
+        for color, count in zip(unique_colors, color_counts):
+
+            rgba = tuple(int(v) for v in color)
+
+            dbz = palette.get(rgba)
+
+            if dbz is None:
+                unmatched_pixels += int(count)
+            else:
+                dbz_values.extend([dbz] * int(count))
+
+        # Tanınmayan renkler varsa sonucu zorlamayalım.
+        if unmatched_pixels > 0:
+            return {
+                "active": False,
+                "status": "unknown",
+                "summary": (
+                    "Radar görüntüsünde renk tablosuyla "
+                    "eşleştirilemeyen pikseller bulundu. "
+                    "Güvenilir dBZ sonucu üretilemedi."
+                ),
+                "echo_type": "unclassified",
+                "trend": "unknown",
+                "source": "RainViewer",
+            }
+
+        if not dbz_values:
+            return {
+                "active": False,
+                "status": "unknown",
+                "summary": "Radar yansıtırlık değerleri çözümlenemedi.",
+                "echo_type": "unclassified",
+                "trend": "unknown",
+                "source": "RainViewer",
+            }
+
+        # 7. Yansıtırlık istatistikleri
+        dbz_array = np.asarray(dbz_values, dtype=float)
+
+        max_dbz = float(np.max(dbz_array))
+        mean_dbz = float(np.mean(dbz_array))
+        median_dbz = float(np.median(dbz_array))
+
+        echo_pixel_count = int(len(dbz_array))
+
+        echo_area_percent = round(
+            100.0 * echo_pixel_count / valid_count,
+            2
+        )
+
+        return {
+            "active": True,
+            "status": "echo_detected",
+            "time": frame_time_str,
+            "summary": (
+                f"{frame_time_str} üretim zamanlı RainViewer "
+                f"radar karesinde incelenen alanda "
+                f"yansıtırlık ekosu saptandı. "
+                f"Maksimum: {max_dbz:.0f} dBZ, "
+                f"ortalama: {mean_dbz:.1f} dBZ."
+            ),
+            "echo_type": "unclassified",
+            "trend": "unknown",
+            "max_dbz": round(max_dbz, 1),
+            "mean_dbz": round(mean_dbz, 1),
+            "median_dbz": round(median_dbz, 1),
+            "echo_pixels": echo_pixel_count,
+            "echo_area_percent": echo_area_percent,
+            "coverage_pixels": valid_count,
+            "source": "RainViewer",
+        }
+
+    except Exception as exc:
+
+        return {
+            "active": False,
+            "status": "unknown",
+            "summary": (
+                "Radar analizi yapılamadı. "
+                f"Hata türü: {type(exc).__name__}"
+            ),
+            "echo_type": "unclassified",
+            "trend": "unknown",
+            "source": "RainViewer",
+        }
+
+
 def diagnose_forecast_error_malatya(
     lat: float,
     lon: float,
@@ -378,202 +665,49 @@ def diagnose_forecast_error_malatya(
     target_model_wind: float,
     metar_live: dict = None,
 ):
-    """Kapanmış saat dilimindeki gerçekleşen olayları analiz eder."""
-    try:
-        topo = analyze_micro_topography(lat, lon)
-        elev = topo["elev"]
-        radar_info = analyze_live_radar_echo_malatya(lat, lon)
+    """
+    Gerçek gözlem verisi bulunmadığında tahmin doğrulaması yapmaz.
 
-        url = (
-            f"https://api.open-meteo.com/v1/forecast?latitude={lat:.5f}&longitude={lon:.5f}"
-            f"&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,wet_bulb_temperature_2m,soil_temperature_0cm,"
-            f"cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,"
-            f"precipitation,snowfall,wind_speed_10m,wind_gusts_10m,wind_direction_10m,surface_pressure,"
-            f"temperature_850hPa,temperature_500hPa,freezing_level_height,cape,lifted_index,boundary_layer_height"
-            f"&minutely_15=temperature_2m,precipitation,wind_gusts_10m,visibility"
-            f"&past_hours=6&forecast_hours=2&timezone=Europe%2FIstanbul"
-        )
-        res = requests.get(url, timeout=10).json()
-        hourly = res.get("hourly", {})
-        times = hourly.get("time", [])
+    ÖNEMLİ:
+    Open-Meteo Forecast API geçmiş saat verileri gerçek istasyon
+    gözlemi olarak kabul edilmez. Bu nedenle tahmin hatası ve
+    öğrenme kaydı üretilmez.
 
-        idx = next((i for i, t in enumerate(times) if t.endswith(target_hour_str)), max(0, len(times) - 3))
-        idx_before = max(0, idx - 2)
-        obs_time = times[idx][-5:] if times else target_hour_str
+    METAR verisi mevcut olsa bile, ölçümün zamanı ve konumu
+    hedef saat ve konumla doğrulanmadan geçmiş saat doğrulamasında
+    kullanılmaz.
+    """
 
-        def _val(key, i_pos, default_v=0.0):
-            arr = hourly.get(key)
-            if isinstance(arr, list) and len(arr) > i_pos and arr[i_pos] is not None:
-                return float(arr[i_pos])
-            return float(default_v)
-
-        obs_t = _val("temperature_2m", idx, 5.0) + topo["temp_offset"]
-        obs_rh = _val("relative_humidity_2m", idx, 65.0)
-        obs_dew = _val("dew_point_2m", idx, obs_t - 4.0)
-        obs_cloud = _val("cloud_cover", idx, 40.0)
-        obs_c_low = _val("cloud_cover_low", idx, 0.0)
-        obs_c_mid = _val("cloud_cover_mid", idx, 0.0)
-        obs_c_high = _val("cloud_cover_high", idx, 0.0)
-        obs_precip = _val("precipitation", idx, 0.0)
-        obs_wind = _val("wind_speed_10m", idx, 10.0) * topo["wind_mult"]
-        obs_gust = _val("wind_gusts_10m", idx, obs_wind * 1.4) * topo["wind_mult"]
-        obs_wdir = _val("wind_direction_10m", idx, 180.0)
-        obs_pres = _val("surface_pressure", idx, 1013.0)
-        prev_pres = _val("surface_pressure", idx_before, obs_pres)
-        prev_wdir = _val("wind_direction_10m", idx_before, obs_wdir)
-        obs_t850 = _val("temperature_850hPa", idx, 0.0)
-        obs_t500 = _val("temperature_500hPa", idx, -20.0)
-        obs_frz = _val("freezing_level_height", idx, 1500.0)
-        obs_cape = _val("cape", idx, 0.0)
-        obs_li = _val("lifted_index", idx, 2.0)
-        obs_blh = _val("boundary_layer_height", idx, 400.0)
-
-        dew_spread = round(obs_t - obs_dew, 1)
-        pres_change = round(obs_pres - prev_pres, 1)
-        wdir_shift = round(((obs_wdir - prev_wdir + 180) % 360) - 180, 0)
-
-        err_t = round(target_model_temp - obs_t, 1)
-        err_p = round(target_model_precip - obs_precip, 1)
-        err_w = round(target_model_wind - obs_gust, 1)
-
-        reasons = []
-        precip_factor = 1.0
-        mechanism = "none"
-
-        m15 = res.get("minutely_15") or {}
-        m15_times = m15.get("time") or []
-        m15_temps = m15.get("temperature_2m") or []
-        m15_precips = m15.get("precipitation") or []
-        m15_gusts = m15.get("wind_gusts_10m") or []
-        m15_vis = m15.get("visibility") or []
-
-        target_hour_prefix = obs_time[:2] + ":"
-        for k in range(1, len(m15_times)):
-            t_full = str(m15_times[k])
-            t_stamp = t_full[-5:]
-            if not t_stamp.startswith(target_hour_prefix):
-                continue
-            if k < len(m15_temps) and m15_temps[k] is not None and m15_temps[k - 1] is not None:
-                dt_15 = float(m15_temps[k]) - float(m15_temps[k - 1])
-                if abs(dt_15) >= 0.8:
-                    reasons.append(f"**[{t_stamp} | Termal Kırılma]** 15 dakikada **{dt_15:+.1f}°C** ani sıcaklık değişimi kaydedildi.")
-            if k < len(m15_precips) and m15_precips[k] is not None:
-                dp_15 = float(m15_precips[k])
-                if dp_15 >= 0.1:
-                    reasons.append(f"**[{t_stamp} | Yağış Hücresi]** 15 dakikalık dilimde **{dp_15:.1f} mm** yağış düştü.")
-            if k < len(m15_gusts) and m15_gusts[k] is not None:
-                dg_15 = float(m15_gusts[k])
-                if dg_15 >= 35.0:
-                    reasons.append(f"**[{t_stamp} | Rüzgâr Hamlesi]** Hamle hızı **{int(dg_15)} km/s** seviyesine ulaştı.")
-            if k < len(m15_vis) and m15_vis[k] is not None:
-                dv_15 = float(m15_vis[k])
-                if dv_15 <= 2000.0:
-                    reasons.append(f"**[{t_stamp} | Görüş Mesafesi]** Pus/sis nedeniyle görüş **{int(dv_15)} m** düzeyine düştü.")
-
-        if abs(pres_change) >= 1.5:
-            reasons.append(
-                f"**[Basınç & Cephe]** Yüzey basıncı 2 saatte **{pres_change:+.1f} hPa** değişerek ({obs_pres:.1f} hPa) havzada basınç gradyanı oluşturdu."
-            )
-
-        if abs(wdir_shift) >= 35.0:
-            reasons.append(
-                f"**[Rüzgâr Rotasyonu]** Rüzgâr yönü **{int(prev_wdir)}° → {int(obs_wdir)}°** ({wdir_shift:+.0f}°) dönerek taşınım yönünü değiştirdi."
-            )
-        if 130 <= obs_wdir <= 230 and elev < 1350 and err_p >= 0.3:
-            precip_factor = round(max(0.0, obs_precip / max(target_model_precip, 0.1)), 2)
-            mechanism = "orographic_shadow"
-            reasons.append(
-                f"**[Orografi / Beydağı Gölgesi]** Güneyli akış (**{int(obs_wdir)}°**) nedeniyle kütle dağ silsilesinde takıldı; yağış beklenenin **%{int(precip_factor*100)}** oranında ({obs_precip} mm) kaldı."
-            )
-
-        if obs_cape >= 400.0 or obs_li <= -1.0:
-            reasons.append(
-                f"**[Üst Katman Kararsızlığı]** CAPE **{int(obs_cape)} J/kg**, Lifted Index **{obs_li:.1f}** ve 500 hPa **{obs_t500:.1f}°C** ile dikey hareket tetiklendi."
-            )
-        elif obs_t850 <= -4.0 and obs_frz <= (elev + 300) and obs_precip > 0:
-            reasons.append(
-                f"**[Üst Katman Soğuması]** 850 hPa **{obs_t850:.1f}°C** ve donma seviyesi **{int(obs_frz)} m** düzeyine inerek yağışı kar fazına yaklaştırdı."
-            )
-
-        if err_p >= 0.3 and (dew_spread >= 4.5 or obs_rh < 68) and mechanism == "none":
-            precip_factor = round(max(0.0, obs_precip / max(target_model_precip, 0.1)), 2)
-            mechanism = "virga_dry_layer"
-            reasons.append(
-                f"**[Nem & Virga]** Çiy noktası açığı **{dew_spread}°C** (nem **%{int(obs_rh)}**) olduğu için yağışın yalnızca **%{int(precip_factor*100)}** kadarı yere ulaştı, kalanı havada buharlaştı."
-            )
-
-        if obs_blh <= 220.0 and obs_wind <= 12.0:
-            reasons.append(
-                f"**[Sınır Tabaka / Enverziyon]** Sınır tabaka kalınlığı **{int(obs_blh)} m** seviyesine sıkıştığı için soğuk hava {topo['terrain_label']} tabanında birikti."
-            )
-        elif abs(err_t) >= 1.2 and err_t < 0 and obs_wind >= 15.0:
-            reasons.append(
-                f"**[Dikey Karışım]** Rüzgârın **{int(obs_wind)} km/s** hıza çıkması soğuk hava göllenmesini bozarak sıcaklığı **{abs(err_t)}°C** yükseltti."
-            )
-
-        if obs_cloud >= 65:
-            reasons.append(
-                f"**[Bulut Katmanı Örtüsü]** Gökyüzü **%{int(obs_cloud)}** bulutlu (Alçak: **%{int(obs_c_low)}**, Orta: **%{int(obs_c_mid)}**, Yüksek: **%{int(obs_c_high)}**) seyrederek yerden ısı kaybını frenledi."
-            )
-        elif obs_cloud <= 30:
-            reasons.append(
-                f"**[Açık Gökyüzü Radyasyonu]** Bulutluluk **%{int(obs_cloud)}** seviyesinde kaldığı için yer yüzeyi hızla radyasyonel soğumaya girdi."
-            )
-
-        if radar_info.get("active"):
-            reasons.append(f"**[Canlı Radar]** {radar_info['summary']}")
-        if metar_live and metar_live.get("status") != "offline" and metar_live.get("temp_c") is not None:
-            lapse_adj = ((elev - 862.0) / 100.0) * 0.65
-            m_temp_adj = float(metar_live["temp_c"]) - lapse_adj
-            if abs(m_temp_adj - obs_t) >= 1.5:
-                reasons.append(
-                    f"**[Erhaç LTAT İstasyonu]** Havalimanı yer ölçümü (**{float(metar_live['temp_c']):.1f}°C**, rakım uyarlamalı **{m_temp_adj:.1f}°C**) ile havza katmanı (**{obs_t:.1f}°C**) arasında **{m_temp_adj - obs_t:+.1f}°C** fark gözlendi."
-                )
-
-        if not reasons:
-            reasons.append(
-                f"**[Dengeli Atmosfer]** {obs_time} saatinde basınç ({obs_pres:.1f} hPa), nem (%{int(obs_rh)}), bulut (%{int(obs_cloud)}) ve rüzgâr ({int(obs_wind)} km/s) öngörüyle tam uyumlu gerçekleşti."
-            )
-
-        end_h_obs = (int(obs_time[:2]) + 1) % 24
-        obs_snapshot = (
-            f"📋 **{obs_time} – {end_h_obs:02d}:00 Arası Kapanan Saat Özeti ({int(elev)} m - {topo['terrain_label']}):** "
-            f"Tahmin **{target_model_temp}°C** → Gerçekleşen **{obs_t:.1f}°C** (Fark: **{err_t:+.1f}°C**) | "
-            f"Basınç: **{obs_pres:.1f} hPa ({pres_change:+.1f})**, Nem: **%{int(obs_rh)}**, Bulut: **%{int(obs_cloud)}**, Rüzgâr: **{int(obs_wind)} km/s ({int(obs_wdir)}°)**, Yağış: **{obs_precip} mm**."
-        )
-
-        has_anomaly = (abs(err_t) >= 1.2) or (abs(err_p) >= 0.3) or (abs(err_w) >= 10.0) or (mechanism != "none")
-        status_val = "diagnosed" if has_anomaly else "accurate"
-
-        return {
-            "status": status_val,
-            "obs_time": obs_time,
-            "obs_snapshot": obs_snapshot,
-            "reasons": reasons,
-            "bias_t": err_t if abs(err_t) >= 1.2 else 0.0,
-            "err_p": err_p,
-            "precip_factor": precip_factor,
-            "mechanism": mechanism,
-            "obs_wdir": obs_wdir,
-            "obs_rh": obs_rh,
-            "obs_cloud": obs_cloud,
-            "dew_spread": dew_spread,
-        }
-    except Exception as exc:
-        return {
-            "status": "unknown",
-            "obs_time": target_hour_str,
-            "obs_snapshot": f"📋 **{target_hour_str} Saat Dilimi Telemetri Kontrolü**",
-            "reasons": [f"Veri akışı senkronize ediliyor ({type(exc).__name__})."],
-            "bias_t": 0.0,
-            "err_p": 0.0,
-            "precip_factor": 1.0,
-            "mechanism": "none",
-            "obs_wdir": 180.0,
-            "obs_rh": 70.0,
-            "obs_cloud": 50.0,
-            "dew_spread": 3.0,
-        }
+    return {
+        "status": "unknown",
+        "obs_time": target_hour_str,
+        "obs_snapshot": (
+            f"📋 {target_hour_str} saat dilimi için "
+            "gerçek gözlem verisiyle doğrulama yapılamadı."
+        ),
+        "reasons": [
+            (
+                "Gerçek istasyon gözlemi ile doğrulanmış veri "
+                "eşleştirmesi bulunmadığından tahmin hatası hesaplanmadı."
+            ),
+            (
+                "Open-Meteo geçmiş saat model verileri gerçek "
+                "ölçüm olarak kullanılmadı."
+            ),
+            (
+                "Bu nedenle öğrenme belleğine yeni kayıt eklenmedi "
+                "ve geçmiş hata üzerinden tahmin düzeltmesi yapılmadı."
+            ),
+        ],
+        "bias_t": 0.0,
+        "err_p": 0.0,
+        "precip_factor": 1.0,
+        "mechanism": "none",
+        "obs_wdir": None,
+        "obs_rh": None,
+        "obs_cloud": None,
+        "dew_spread": None,
+    }
 
 def init_learning_memory_db():
     """2020-2026 temel iklim bilgisinin üzerine canlı saha hatalarını ve nedenlerini biriktiren SQLite tablosu."""
@@ -2580,8 +2714,13 @@ else:
         api_p_out = list(api_p_7d)
         notes = []
 
-        if selected_dt != now_tr.date() or df_day.empty or not diag_data:
-            return temp_out, precip_out, api_t_out, api_p_out, notes
+        if (
+    selected_dt != now_tr.date()
+    or df_day.empty
+    or not diag_data
+    or diag_data.get("status") != "diagnosed"
+):
+    return temp_out, precip_out, api_t_out, api_p_out, notes
 
         hour_matches = df_day.index[df_day["time"].dt.hour == now_tr.hour].tolist()
         cur_h_idx = int(hour_matches[0]) if hour_matches else int(np.argmin(np.abs(df_day["time"].dt.hour - now_tr.hour)))
