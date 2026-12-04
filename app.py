@@ -51,88 +51,110 @@ MALATYA_DISTRICTS = {
 
 
 @st.cache_data(ttl=3600)
+
+@st.cache_data(ttl=3600)
 def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = True):
     """
-    Merkez + 8 komşu noktanın (~1.2 km yarıçap) rakımını Open-Meteo Elevation API ile ölçer;
-    TPI (Topographic Position Index) ve Bakı (Aspect) hesabıyla Vadi/Sırt/Yamaç sınıfını çıkarır.
+    Konumun rakımını Open-Meteo Elevation API üzerinden alır.
+
+    Dokuz noktanın tamamı geçerli değilse TPI, vadi, tepe veya bakı
+    sınıflandırması yapılmaz. Bu aşamada topoğrafyaya dayalı sıcaklık
+    ve rüzgâr düzeltmesi uygulanmaz.
     """
     d_lat = 0.011
     d_lon = 0.014
-    lats = [lat, lat + d_lat, lat + d_lat, lat, lat - d_lat, lat - d_lat, lat - d_lat, lat, lat + d_lat]
-    lons = [lon, lon, lon + d_lon, lon + d_lon, lon + d_lon, lon, lon - d_lon, lon - d_lon, lon - d_lon]
 
-    elevations = [950.0] * 9
+    lats = [
+        lat, lat + d_lat, lat + d_lat, lat,
+        lat - d_lat, lat - d_lat, lat - d_lat,
+        lat, lat + d_lat
+    ]
+    lons = [
+        lon, lon, lon + d_lon, lon + d_lon,
+        lon + d_lon, lon, lon - d_lon,
+        lon - d_lon, lon - d_lon
+    ]
+
+    center_elev = None
+    elevation_status = "unavailable"
+
     try:
-        lat_str = ",".join(f"{x:.5f}" for x in lats)
-        lon_str = ",".join(f"{x:.5f}" for x in lons)
-        r = requests.get(f"https://api.open-meteo.com/v1/elevation?latitude={lat_str}&longitude={lon_str}", timeout=6)
+        r = requests.get(
+            "https://api.open-meteo.com/v1/elevation",
+            params={
+                "latitude": ",".join(f"{x:.5f}" for x in lats),
+                "longitude": ",".join(f"{x:.5f}" for x in lons),
+            },
+            timeout=8,
+        )
+
         if r.status_code == 200:
             res_elev = r.json().get("elevation", [])
-            if len(res_elev) == 9:
-                elevations = [float(e) for e in res_elev]
+
+            if isinstance(res_elev, list) and len(res_elev) == 9:
+                valid_elevations = [
+                    float(e) for e in res_elev
+                    if e is not None and np.isfinite(float(e))
+                ]
+
+                if len(valid_elevations) == 9:
+                    center_elev = int(round(valid_elevations[0]))
+                    elevation_status = "ok"
+
     except Exception:
         pass
 
-    center_elev = elevations[0]
-    surrounding_mean = float(np.mean(elevations[1:]))
-    tpi = center_elev - surrounding_mean
-
-    north_elev = elevations[1]
-    south_elev = elevations[5]
-    ns_diff = north_elev - south_elev
-
-    if tpi <= -35.0:
-        terrain_type = "vadi"
-        terrain_label = "Vadi Tabanı / Çukur Havza"
-        temp_offset = -1.6
-        wind_mult = 0.82
-        frost_boost = True
-    elif tpi >= 35.0:
-        terrain_type = "tepe"
-        terrain_label = "Yüksek Sırt / Tepe Zirvesi"
-        temp_offset = -0.6
-        wind_mult = 1.22
-        frost_boost = False
-    else:
-        terrain_type = "yamac"
-        if ns_diff >= 25.0:
-            terrain_label = "Güney Bakı Yamacı (Güneş Alan)"
-            temp_offset = 0.4
-        elif ns_diff <= -25.0:
-            terrain_label = "Kuzey Bakı Yamacı (Dulda / Serin)"
-            temp_offset = -0.5
-        else:
-            terrain_label = "Plato / Orta Yamaç"
-            temp_offset = 0.0
-        wind_mult = 1.04
-        frost_boost = False
-
     place_title = "GPS Konumu"
+
     if reverse_geocode:
         try:
             geo_r = requests.get(
-                f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat:.5f}&lon={lon:.5f}&zoom=14&accept-language=tr",
+                "https://nominatim.openstreetmap.org/reverse",
+                params={
+                    "format": "json",
+                    "lat": f"{lat:.5f}",
+                    "lon": f"{lon:.5f}",
+                    "zoom": 14,
+                    "accept-language": "tr",
+                },
                 headers={"User-Agent": "MetaCastMalatya/2.0"},
                 timeout=5,
             )
+
             if geo_r.status_code == 200:
                 addr = geo_r.json().get("address", {})
-                district = addr.get("town") or addr.get("county") or addr.get("city_district") or addr.get("province") or ""
-                village = addr.get("village") or addr.get("suburb") or addr.get("neighbourhood") or addr.get("hamlet") or ""
+                district = (
+                    addr.get("town")
+                    or addr.get("county")
+                    or addr.get("city_district")
+                    or addr.get("province")
+                    or ""
+                )
+                village = (
+                    addr.get("village")
+                    or addr.get("suburb")
+                    or addr.get("neighbourhood")
+                    or addr.get("hamlet")
+                    or ""
+                )
+
                 parts = [p for p in [district, village] if p]
+
                 if parts:
                     place_title = " • ".join(parts)
+
         except Exception:
             pass
 
     return {
-        "elev": int(round(center_elev)),
-        "tpi": round(tpi, 1),
-        "terrain_type": terrain_type,
-        "terrain_label": terrain_label,
-        "temp_offset": temp_offset,
-        "wind_mult": wind_mult,
-        "frost_boost": frost_boost,
+        "elev": center_elev,
+        "tpi": None,
+        "terrain_type": "unknown",
+        "terrain_label": "Topoğrafya sınıflandırması yapılmadı",
+        "temp_offset": 0.0,
+        "wind_mult": 1.0,
+        "frost_boost": False,
+        "elevation_status": elevation_status,
         "place_title": place_title,
     }
 
@@ -272,15 +294,15 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
             risks.append("🌧️ Yağmurlu Zemin")
             risk_level = max(risk_level, 1)
 
-        if raw_t <= 1.0 and (rh >= 80 or precip > 0 or "Kuzey Bakı" in topo["terrain_label"]):
+        if raw_t <= 1.0 and (rh >= 80 or precip > 0):
             risks.append("🧊 Gizli Buzlanma (Kara Buz)")
             risk_level = 2
 
-        if gust >= 50.0 or (topo["terrain_type"] == "tepe" and gust >= 42.0):
+        if gust >= 50.0:
             risks.append("💨 Geçit Yan Rüzgâr Savrulması")
             risk_level = max(risk_level, 2 if gust >= 55 else 1)
 
-        if (raw_t - dew) <= 1.4 and topo["terrain_type"] == "vadi":
+        if (raw_t - dew) <= 1.4:
             risks.append("🌫️ Vadi Sisi / Düşük Görüş")
             risk_level = max(risk_level, 1)
 
@@ -2132,7 +2154,12 @@ if mode == "AI Rota Asistanı":
         st.rerun()
 
     segs = route_res["segments"]
-    max_elev_seg = max(segs, key=lambda x: x["elev"])
+    valid_elev_segs = [s for s in segs if s["elev"] is not None]
+max_elev_seg = (
+    max(valid_elev_segs, key=lambda x: x["elev"])
+    if valid_elev_segs
+    else None
+)
     min_temp_seg = min(segs, key=lambda x: x["temp"])
     high_risk_segs = [s for s in segs if s["risk_level"] == 2]
     med_risk_segs = [s for s in segs if s["risk_level"] == 1]
@@ -2177,7 +2204,7 @@ if mode == "AI Rota Asistanı":
             <div style="font-size: 1.05rem; font-weight: 700; margin-bottom: 6px;">🤖 Yapay Zekâ Yolculuk & Mikro-İklim Brifingi</div>
             <strong>{st.session_state.route_start[2]}</strong> noktasından saat <strong>{depart_dt.strftime('%H:%M')}</strong> itibarıyla 
             <strong>{st.session_state.route_end[2]}</strong> hedefine yolculuğunuz yaklaşık <strong>{route_res['total_dur_min']} dakika ({route_res['total_dist_km']} km)</strong> sürecektir. 
-            Güzergâhın en yüksek noktası <strong>{max_elev_seg['place']} ({max_elev_seg['elev']} m)</strong> olup, yol boyunca en düşük sıcaklık 
+            Güzergâhın en yüksek noktası <strong>{f"{max_elev_seg['place']} ({max_elev_seg['elev']} m)" if max_elev_seg else "Rakım verisi alınamadı"}</strong> olup, yol boyunca en düşük sıcaklık 
             <strong>{min_temp_seg['temp']}°C</strong> ({min_temp_seg['place']}, saat {min_temp_seg['eta_time']}) olarak hesaplanmıştır.<br><br>
             {risk_summary_text}
             {timing_advice}
@@ -2247,7 +2274,7 @@ else:
         topo = analyze_micro_topography(dist_lat, dist_lon)
         dist_elev = topo["elev"]
         dist_tag = f"gps_{topo['terrain_type']}"
-        dist_profile = f"{topo['terrain_label']} (TPI: {topo['tpi']:+.0f} m)"
+        dist_profile = topo["terrain_label"]
         active_location_name = topo["place_title"]
     else:
         dist_info = MALATYA_DISTRICTS[st.session_state.selected_district]
