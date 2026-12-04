@@ -10,6 +10,9 @@ import plotly.express as px
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import folium
+from streamlit_folium import st_folium
+from streamlit_js_eval import get_geolocation
 
 # ==============================================================================
 # 📍 METACAST ÇİFT NOKTA KOORDİNAT MİMARİSİ
@@ -45,7 +48,6 @@ MALATYA_DISTRICTS = {
     "Yazıhan": {"lat": 38.5947, "lon": 38.1872, "elev": 890, "tag": "yazihan", "profile": "Kuzey Ovası & Açık Rüzgâr Hattı"},
     "Yeşilyurt": {"lat": 38.2950, "lon": 38.2450, "elev": 1015, "tag": "yesilyurt", "profile": "Beydağı Eteği & Termal Kemer"},
 }
-from streamlit_js_eval import get_geolocation
 
 
 @st.cache_data(ttl=3600)
@@ -135,8 +137,6 @@ def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = Tru
     }
 
 
-import folium
-from streamlit_folium import st_folium
 
 
 @st.cache_data(ttl=1800)
@@ -574,7 +574,6 @@ def diagnose_forecast_error_malatya(
             "obs_cloud": 50.0,
             "dew_spread": 3.0,
         }
-import sqlite3
 
 def init_learning_memory_db():
     """2020-2026 temel iklim bilgisinin üzerine canlı saha hatalarını ve nedenlerini biriktiren SQLite tablosu."""
@@ -1237,12 +1236,21 @@ st.sidebar.markdown("**Mod Seçimi**")
 
 nav_choice = st.sidebar.radio(
     "Çalışma Modu:",
-    ["🟢 Canlı Operasyonel", "🥊 Model Arenası", "📂 Geçmiş Test Vakaları", "📈 Akademik Rapor", "🧪 What-If Laboratuvarı"],
+    [
+        "🟢 Canlı Operasyonel",
+        "🧭 AI Rota & Yolculuk Asistanı",
+        "🥊 Model Arenası",
+        "📂 Geçmiş Test Vakaları",
+        "📈 Akademik Rapor",
+        "🧪 What-If Laboratuvarı",
+    ],
     label_visibility="collapsed",
 )
 
 if nav_choice == "🟢 Canlı Operasyonel":
     mode = "Canlı Operasyonel"
+elif nav_choice == "🧭 AI Rota & Yolculuk Asistanı":
+    mode = "AI Rota Asistanı"
 elif nav_choice == "🥊 Model Arenası":
     mode = "Model Kıyaslama Arenası"
 elif nav_choice == "📂 Geçmiş Test Vakaları":
@@ -1477,9 +1485,13 @@ if mode == "Model Kıyaslama Arenası":
         st.info(f"🏆 **ŞU ANKİ LİDER: {winner_name}!** Bu parametrede şu an referans değere en yakın tahmini {winner_name} verdi.")
 
     available_arena_dates = sorted(df_raw["time"].dt.date.unique())
-    date_options = ["Tüm 7 Günlük Dönem"] + [d.strftime("%d %B %Y") for d in available_arena_dates]
-    today_arena_str = today_date.strftime("%d %B %Y")
-    default_arena_idx = date_options.index(today_arena_str) if today_arena_str in date_options else (1 if len(date_options) > 1 else 0)
+    arena_date_map = {"Tüm 7 Günlük Dönem": None}
+    for d in available_arena_dates:
+        lbl = f"📍 Bugün ({d.strftime('%d.%m.%Y')})" if d == today_date else d.strftime("%d.%m.%Y")
+        arena_date_map[lbl] = d
+
+    date_options = list(arena_date_map.keys())
+    default_arena_idx = next((i for i, k in enumerate(date_options) if arena_date_map[k] == today_date), 0)
 
     col_filter_title, col_filter_select = st.columns([1.5, 2.5])
     with col_filter_title:
@@ -1487,10 +1499,10 @@ if mode == "Model Kıyaslama Arenası":
     with col_filter_select:
         selected_date_filter = st.selectbox("Günü Filtreleyin:", options=date_options, index=default_arena_idx, label_visibility="collapsed")
 
-    if selected_date_filter == "Tüm 7 Günlük Dönem":
+    chosen_d_obj = arena_date_map[selected_date_filter]
+    if chosen_d_obj is None:
         df_arena = df_raw.copy().reset_index(drop=True)
     else:
-        chosen_d_obj = datetime.strptime(selected_date_filter, "%d %B %Y").date()
         df_arena = df_raw[df_raw["time"].dt.date == chosen_d_obj].copy().reset_index(drop=True)
 
     table_records = []
@@ -1520,7 +1532,7 @@ if mode == "Model Kıyaslama Arenası":
     logs_df = get_all_logs()
     past_logs_dict = {}
     if not logs_df.empty and "timestamp" in logs_df.columns:
-        for _, log_r in logs_df.iterrows():
+        for _, log_r in logs_df.iloc[::-1].iterrows():
             ts_str = str(log_r["timestamp"])[:13]
             past_logs_dict[ts_str] = {
                 "gust": float(log_r["obs_gust"]) if pd.notna(log_r.get("obs_gust")) else None,
@@ -1857,22 +1869,9 @@ if mode == "What-If Laboratuvarı":
     st.stop()
 
 # ==============================================================================
-# 🟢 CANLI OPERASYONEL VEYA GEÇMİŞ SENARYO VERİ HAZIRLIĞI
+# 🧭 AI ROTA ASİSTANI VEYA BÖLGESEL OPERASYONEL ANALİZ
 # ==============================================================================
-with st.sidebar:
-    st.markdown("### 🛰️ MetaCast Navigasyon")
-    app_mode = st.radio(
-        "Çalışma Modu Seçin:",
-        options=[
-            "📡 Bölgesel & Noktasal Analiz",
-            "🧭 AI Rota & Yolculuk Asistanı",
-        ],
-        index=0,
-    )
-    st.markdown("---")
-    st.caption("Malatya Mikro-İklim & Güzergâh Karar-Destek Sistemi")
-
-if app_mode == "🧭 AI Rota & Yolculuk Asistanı":
+if mode == "AI Rota Asistanı":
     st.markdown("## 🧭 Yapay Zekâ Güzergâh & Yol Meteoroloji Asistanı")
     st.caption("Başlangıç ve varış noktasını haritadan seçin veya okul/köy adı yazın; sistem yol boyunca dakika-dakika rakım, TPI ve hava risklerini hesaplar.")
 
@@ -3114,7 +3113,7 @@ else:
             plot_bgcolor="rgba(255,255,255,0.015)",
             showlegend=False,
             xaxis=dict(showgrid=False, tickfont=dict(size=10, color="#94a3b8")),
-            yaxis=dict(visible=False, range=[min(chart_temps) - 3, max(chart_temps) + 4]),
+            yaxis=dict(visible=False, range=[(min(chart_temps) - 3) if chart_temps else 0, (max(chart_temps) + 4) if chart_temps else 25]),
             yaxis2=dict(visible=False, overlaying="y", side="right", range=[0, 110]),
             hovermode="x unified",
         )
@@ -3566,11 +3565,11 @@ else:
                     hazards_summary.append(f"⚡ <strong>Konvektif Dolu / Oraj:</strong> CAPE {sel_cape:.0f} J/kg, LI {sel_li:.1f}, 500 hPa {sel_t500:.1f}°C.")
                 elif sel_wb <= 0.5 or (sel_t850 <= -5.0 and sel_frz <= (dist_elev + 250)):
                     zemin_notu = f"Zemin {sel_soil:.1f}°C (Örtü tutar)" if sel_soil <= 0.5 else f"Zemin {sel_soil:.1f}°C (İlk aşamada ıslak)"
-                    hazards_summary.append(f"❄️ <strong>Kar Yağışı ({sel_precip:.1f} mm/s):</strong> Yaş termometre {sel_wb:.1f}°C, 850 hPa {sel_t850:.1f}°C • {zemin_notu}.")
+                    hazards_summary.append(f"❄️ <strong>Kar Yağışı ({sel_precip:.1f} mm/sa):</strong> Yaş termometre {sel_wb:.1f}°C, 850 hPa {sel_t850:.1f}°C • {zemin_notu}.")
                 elif sel_wb <= 1.8 and sel_t850 <= -3.0:
-                    hazards_summary.append(f"🌨️ <strong>Karla Karışık Yağmur ({sel_precip:.1f} mm/s):</strong> Donma seviyesi {int(sel_frz)} m.")
+                    hazards_summary.append(f"🌨️ <strong>Karla Karışık Yağmur ({sel_precip:.1f} mm/sa):</strong> Donma seviyesi {int(sel_frz)} m.")
                 else:
-                    hazards_summary.append(f"💧 <strong>Sıvı Yağış:</strong> {sel_precip:.1f} mm/s (Donma seviyesi {int(sel_frz)} m).")
+                    hazards_summary.append(f"💧 <strong>Sıvı Yağış:</strong> {sel_precip:.1f} mm/sa (Donma seviyesi {int(sel_frz)} m).")
             else:
                 if sel_vis <= 1000.0 or ((sel_temp - sel_dew) <= 1.2 and sel_gust <= 10.0):
                     hazards_summary.append(f"🌫️ <strong>Yoğun Sis / Görüş Kısıtı:</strong> Görüş ~{int(sel_vis)} m, çiy noktası açığı {sel_temp - sel_dew:.1f}°C.")
