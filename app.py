@@ -2217,25 +2217,53 @@ else:
     
     date_display = df["time"].iloc[0].strftime("%d %B %Y")
     
-    # Senaryo Simülasyonu Varsa Uygula
+    # Senaryo Simülasyonu Varsa Tüm Fiziksel Katmanlarla Uygula
     if mode != "Canlı Operasyonel":
         if "Zirai Don" in mode:
-            df["temperature_2m_ecmwf_ifs"] = np.linspace(4.0, -3.2, len(df))
-            df["cloud_cover_ecmwf_ifs"] = 10.0
-            df["wind_gusts_10m_ecmwf_ifs"] = 8.0
+            sim_t_arr = np.linspace(4.0, -3.4, len(df))
+            df["temperature_2m_ecmwf_ifs"] = sim_t_arr
+            df["dew_point_2m_ecmwf_ifs"] = sim_t_arr - 2.2
+            df["wet_bulb_temperature_2m_ecmwf_ifs"] = sim_t_arr - 1.1
+            df["soil_temperature_0cm_ecmwf_ifs"] = sim_t_arr - 0.6
+            df["cloud_cover_ecmwf_ifs"] = 8.0
+            df["wind_gusts_10m_ecmwf_ifs"] = 7.0
+            df["wind_gusts_10m_gfs_seamless"] = 8.0
+            df["wind_gusts_10m_icon_seamless"] = 7.5
+            df["wind_speed_10m_ecmwf_ifs"] = 3.5
+            df["precipitation_ecmwf_ifs"] = 0.0
         elif "Yanlış Alarm" in mode:
             df["wind_gusts_10m_ecmwf_ifs"] = 62.0
             df["wind_gusts_10m_gfs_seamless"] = 58.0
             df["wind_gusts_10m_icon_seamless"] = 60.0
+            df["wind_speed_10m_ecmwf_ifs"] = 26.0
             df["wind_direction_10m_ecmwf_ifs"] = 215.0
+            df["surface_pressure_ecmwf_ifs"] = 1015.0
+            df["precipitation_ecmwf_ifs"] = 0.0
         elif "Dolu" in mode:
             df["cape"] = 1850.0
+            df["convective_inhibition_ecmwf_ifs"] = 25.0
+            df["lifted_index_ecmwf_ifs"] = -5.2
+            df["temperature_500hPa_ecmwf_ifs"] = -24.5
             df["temperature_2m_ecmwf_ifs"] = 26.5
+            df["dew_point_2m_ecmwf_ifs"] = 18.5
             df["precipitation_ecmwf_ifs"] = 4.2
-            df["wind_gusts_10m_ecmwf_ifs"] = 48.0
+            df["cloud_cover_ecmwf_ifs"] = 85.0
+            df["wind_gusts_10m_ecmwf_ifs"] = 52.0
+            df["wind_gusts_10m_gfs_seamless"] = 48.0
+            df["wind_gusts_10m_icon_seamless"] = 50.0
+            df["wind_speed_10m_ecmwf_ifs"] = 22.0
         elif "Kar" in mode:
-            df["temperature_2m_ecmwf_ifs"] = -1.5
+            df["temperature_2m_ecmwf_ifs"] = -1.6
+            df["dew_point_2m_ecmwf_ifs"] = -2.4
+            df["wet_bulb_temperature_2m_ecmwf_ifs"] = -2.0
+            df["temperature_850hPa_ecmwf_ifs"] = -7.5
+            df["freezing_level_height_ecmwf_ifs"] = max(400.0, float(dist_elev) - 250.0)
+            df["soil_temperature_0cm_ecmwf_ifs"] = -0.8
             df["precipitation_ecmwf_ifs"] = 2.8
+            df["cloud_cover_ecmwf_ifs"] = 95.0
+            df["wind_gusts_10m_ecmwf_ifs"] = 24.0
+            df["wind_gusts_10m_gfs_seamless"] = 22.0
+            df["wind_gusts_10m_icon_seamless"] = 23.0
     
     ecmwf = get_clean_series(df, "wind_gusts_10m_ecmwf_ifs", 10.0)
     gfs = get_clean_series(df, "wind_gusts_10m_gfs_seamless", 10.0, fallback_series=ecmwf)
@@ -2281,6 +2309,17 @@ else:
     
     temp = pd.Series(adj_temps_day, index=df.index, dtype=float)
     precip = pd.Series(adj_precips_day, index=df.index, dtype=float)
+    if mode != "Canlı Operasyonel":
+        _sim_dates_7d = [(datetime.now(TR_TZ) + timedelta(days=i)).date() for i in range(7)]
+        if st.session_state.current_date in _sim_dates_7d:
+            _sim_offset = _sim_dates_7d.index(st.session_state.current_date) * 24
+            for _h_i in range(min(24, len(df))):
+                if _sim_offset + _h_i < len(api_hourly_temps):
+                    api_hourly_temps[_sim_offset + _h_i] = float(temp.iloc[_h_i])
+                    api_hourly_precips[_sim_offset + _h_i] = float(precip.iloc[_h_i])
+                    api_hourly_pops[_sim_offset + _h_i] = 90 if float(precip.iloc[_h_i]) > 0.1 else 10
+                    api_hourly_clouds[_sim_offset + _h_i] = float(cloud_cover.iloc[_h_i])
+                    api_hourly_capes[_sim_offset + _h_i] = float(cape_series.iloc[_h_i])
     
     night_mask = (df["time"].dt.hour >= 21) | (df["time"].dt.hour <= 7)
     night_temps = temp[night_mask]
