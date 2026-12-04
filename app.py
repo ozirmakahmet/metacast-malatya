@@ -2153,16 +2153,32 @@ if mode == "AI Rota Asistanı":
             st.session_state.route_start = (clat, clon, ctopo["place_title"])
         st.rerun()
 
+    
     segs = route_res["segments"]
-    valid_elev_segs = [s for s in segs if s["elev"] is not None]
-max_elev_seg = (
-    max(valid_elev_segs, key=lambda x: x["elev"])
-    if valid_elev_segs
-    else None
-)
+
+    valid_elev_segs = [
+        s for s in segs
+        if s.get("elev") is not None
+    ]
+
+    max_elev_seg = (
+        max(valid_elev_segs, key=lambda x: x["elev"])
+        if valid_elev_segs
+        else None
+    )
+
     min_temp_seg = min(segs, key=lambda x: x["temp"])
-    high_risk_segs = [s for s in segs if s["risk_level"] == 2]
-    med_risk_segs = [s for s in segs if s["risk_level"] == 1]
+
+    high_risk_segs = [
+        s for s in segs
+        if s["risk_level"] == 2
+    ]
+
+    med_risk_segs = [
+        s for s in segs
+        if s["risk_level"] == 1
+    ]
+
 
     later_high_cnt = 0
     if len(high_risk_segs) > 0:
