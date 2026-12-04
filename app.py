@@ -2715,12 +2715,12 @@ else:
         notes = []
 
         if (
-    selected_dt != now_tr.date()
-    or df_day.empty
-    or not diag_data
-    or diag_data.get("status") != "diagnosed"
-):
-    return temp_out, precip_out, api_t_out, api_p_out, notes
+            selected_dt != now_tr.date()
+            or df_day.empty
+            or not diag_data
+            or diag_data.get("status") != "diagnosed"
+        ):
+            return temp_out, precip_out, api_t_out, api_p_out, notes
 
         hour_matches = df_day.index[df_day["time"].dt.hour == now_tr.hour].tolist()
         cur_h_idx = int(hour_matches[0]) if hour_matches else int(np.argmin(np.abs(df_day["time"].dt.hour - now_tr.hour)))
