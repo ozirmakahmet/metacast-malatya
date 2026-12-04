@@ -1911,6 +1911,9 @@ if app_mode == "🧭 AI Rota & Yolculuk Asistanı":
                 st.session_state.route_start = (glat, glon, gtopo["place_title"])
                 st.session_state.route_gps_active = False
                 st.rerun()
+            elif loc and "error" in loc:
+                st.session_state.route_gps_active = False
+                st.warning("Konum izni alınamadı; başlangıç noktasını metin kutusundan veya haritadan seçebilirsiniz.")
 
     with rc2:
         end_query = st.text_input("🏁 Varış Noktası:", value=st.session_state.route_end[2])
@@ -2095,13 +2098,16 @@ else:
             st.session_state.gps_coords = None
 
     if st.session_state.gps_mode and st.session_state.gps_coords is None:
-        loc_data = get_geolocation()
+        loc_data = get_geolocation(component_key="main_gps_loc")
         if loc_data and "coords" in loc_data:
             st.session_state.gps_coords = (
                 float(loc_data["coords"]["latitude"]),
                 float(loc_data["coords"]["longitude"]),
             )
             st.rerun()
+        elif loc_data and "error" in loc_data:
+            st.session_state.gps_mode = False
+            st.warning("Tarayıcı konum izni reddedildi; ilçe listesinden seçim yapabilirsiniz.")
     
     if st.session_state.gps_mode and st.session_state.gps_coords is not None:
         dist_lat, dist_lon = st.session_state.gps_coords
@@ -3375,17 +3381,18 @@ else:
         current_sel_h = int(st.session_state.selected_time_slot.split(":")[0])
         current_sel_m = int(st.session_state.selected_time_slot.split(":")[1])
         selected_time_str = st.session_state.selected_time_slot
+        safe_sel_h = min(current_sel_h, max(0, len(df) - 1))
     
         is_now_selected = (is_viewing_today and current_sel_h == cur_real_h and current_sel_m == cur_real_m)
         frac = current_sel_m / 60.0
-        next_h = min(current_sel_h + 1, len(df) - 1)
+        next_h = min(safe_sel_h + 1, max(0, len(df) - 1))
     
         def interp_val(series):
-            v1 = float(series.iloc[current_sel_h])
+            v1 = float(series.iloc[safe_sel_h])
             v2 = float(series.iloc[next_h])
             return v1 + (v2 - v1) * frac
     
-        w_deg1 = float(wind_dir_series.iloc[current_sel_h])
+        w_deg1 = float(wind_dir_series.iloc[safe_sel_h])
         w_deg2 = float(wind_dir_series.iloc[next_h])
         diff_deg = (w_deg2 - w_deg1 + 180) % 360 - 180
         sel_wind_deg = (w_deg1 + diff_deg * frac) % 360
