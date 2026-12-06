@@ -1379,41 +1379,43 @@ def fetch_live_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ, location_tag="merkez"):
         except Exception:
             pass
 
-    now_base = datetime.now(TR_TZ).replace(minute=0, second=0, microsecond=0, tzinfo=None)
-    start_time = now_base - timedelta(days=3)
-    total_hours = 10 * 24
-    time_index = pd.date_range(start=start_time, periods=total_hours, freq="h")
-
-    hour_arr = np.array([t.hour for t in time_index])
-    diurnal_temp = 14.0 + 7.0 * np.sin((hour_arr - 8) * np.pi / 12)
-    diurnal_wind = 12.0 + 8.0 * np.sin((hour_arr - 11) * np.pi / 12).clip(min=0)
-
-    df_fallback = pd.DataFrame({
-        "time": time_index,
-        "wind_gusts_10m_ecmwf_ifs": np.round(diurnal_wind * 1.5, 1),
-        "wind_gusts_10m_gfs_seamless": np.round(diurnal_wind * 1.35, 1),
-        "wind_gusts_10m_icon_seamless": np.round(diurnal_wind * 1.42, 1),
-        "wind_speed_10m_ecmwf_ifs": np.round(diurnal_wind * 0.5, 1),
-        "wind_direction_10m_ecmwf_ifs": np.full(total_hours, 215.0),
-        "surface_pressure_ecmwf_ifs": np.full(total_hours, 1014.2),
-        "surface_pressure_gfs_seamless": np.full(total_hours, 1013.8),
-        "surface_pressure_icon_seamless": np.full(total_hours, 1014.0),
-        "temperature_2m_ecmwf_ifs": np.round(diurnal_temp, 1),
-        "temperature_2m_gfs_seamless": np.round(diurnal_temp + 0.3, 1),
-        "temperature_2m_icon_seamless": np.round(diurnal_temp - 0.2, 1),
-        "precipitation_ecmwf_ifs": np.zeros(total_hours),
-        "precipitation_gfs_seamless": np.zeros(total_hours),
-        "precipitation_icon_seamless": np.zeros(total_hours),
-        "cloud_cover_ecmwf_ifs": np.full(total_hours, 20.0),
-        "cape": np.full(total_hours, 50.0),
-        "dew_point_2m_ecmwf_ifs": np.round(diurnal_temp - 6.0, 1),
-    })
-
-    return df_fallback, "Kurtarma Modu (Ağ Kesintisi)"
-
+    return pd.DataFrame(), "Veri Alınamadı (Ağ/Önbellek Yok)"
 
 @st.cache_data(ttl=1200)
 def get_malatya_full_7day_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ):
+    @st.cache_data(ttl=900)
+def fetch_basin_stations_hourly():
+    """5 havza noktasının gerçek saatlik sıcaklık ve rüzgâr hamlesi verilerini tek istekte çeker."""
+    pts = [
+        ("erhac", 38.4312, 38.0898),
+        ("tulga", 38.3310, 38.2580),
+        ("battalgazi", 38.4215, 38.3650),
+        ("yesilyurt", 38.2950, 38.2450),
+        ("dogansehir", 38.0120, 37.8810),
+    ]
+    lats = ",".join(f"{p[1]:.4f}" for p in pts)
+    lons = ",".join(f"{p[2]:.4f}" for p in pts)
+    url = (
+        f"https://api.open-meteo.com/v1/forecast?latitude={lats}&longitude={lons}"
+        f"&hourly=temperature_2m,wind_gusts_10m&timezone=Europe%2FIstanbul&forecast_days=7"
+    )
+    out = {}
+    try:
+        resp = requests.get(url, timeout=8)
+        if resp.status_code == 200:
+            data = resp.json()
+            items = data if isinstance(data, list) else [data]
+            for idx_p, (key_p, _, _) in enumerate(pts):
+                if idx_p < len(items):
+                    h = items[idx_p].get("hourly", {})
+                    out[key_p] = {
+                        "time": pd.to_datetime(h.get("time", [])),
+                        "temp": [float(x) if x is not None else np.nan for x in h.get("temperature_2m", [])],
+                        "gust": [float(x) if x is not None else np.nan for x in h.get("wind_gusts_10m", [])],
+                    }
+    except Exception:
+        pass
+    return out
     url = (
         f"https://api.open-meteo.com/v1/forecast?"
         f"latitude={lat}&longitude={lon}&"
@@ -1623,15 +1625,9 @@ if mode == "Model Kıyaslama Arenası":
     inv_cooling = (1.1 if is_merkez_arena else 0.7) if (is_night_now and c_now <= 35) else 0.0
     mc_t_now = round(base_t - inv_cooling, 1)
 
-    obs_precip_now = 0.0
-    if metar.get("is_rain") or metar.get("is_snow") or metar.get("is_hail"):
-        raw_m = metar.get("raw", "").upper()
-        if "+RA" in raw_m or "+SN" in raw_m or "TSRA" in raw_m:
-            obs_precip_now = 3.5
-        elif "-RA" in raw_m or "-SN" in raw_m or "DZ" in raw_m:
-            obs_precip_now = 0.4
-        else:
-            obs_precip_now = 1.6
+    # LTAT sivil METAR raporları saatlik mm yağış miktarı yayımlamaz; yalnızca kuru hava (yağış yok) kesin ölçülebilir
+    has_active_metar_precip = bool(metar.get("is_rain") or metar.get("is_snow") or metar.get("is_hail"))
+    obs_precip_now = None if (metar["status"] == "offline" or has_active_metar_precip) else 0.0
 
     ec_p_now = float(get_clean_series(df_raw, "precipitation_ecmwf_ifs", 0.0).iloc[now_idx])
     gfs_p_now = float(get_clean_series(df_raw, "precipitation_gfs_seamless", 0.0, fallback_series=get_clean_series(df_raw, "precipitation_ecmwf_ifs", 0.0)).iloc[now_idx])
@@ -1664,7 +1660,7 @@ if mode == "Model Kıyaslama Arenası":
         v_mc, v_ec, v_gfs, v_icon = mc_g_now, ec_g_now, gfs_g_now, icon_g_now
     elif "Sıcak" in selected_param:
         param_unit = "°C"
-        ref_val = obs_t_ref if obs_t_ref is not None else ec_t_now
+        ref_val = obs_t_ref
         v_mc, v_ec, v_gfs, v_icon = mc_t_now, ec_t_now, gfs_t_now, icon_t_now
     elif "Yağış" in selected_param:
         param_unit = "mm"
@@ -1672,21 +1668,22 @@ if mode == "Model Kıyaslama Arenası":
         v_mc, v_ec, v_gfs, v_icon = mc_precip_now, ec_p_now, gfs_p_now, icon_p_now
     elif "Basınç" in selected_param:
         param_unit = "hPa"
-        ref_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
+        ref_val = obs_pres_station
         v_mc, v_ec, v_gfs, v_icon = mc_pres_now, ec_pres_now, gfs_pres_now, icon_pres_now
     else:
         param_unit = "Puan"
-        ref_p_val = obs_pres_station if obs_pres_station is not None else mc_pres_now
-        err_mc_total = (abs(mc_g_now - obs_g_ref) * 1.0) + (abs(mc_t_now - (obs_t_ref or mc_t_now)) * 3.0) + (abs(mc_precip_now - obs_precip_now) * 6.0) + (abs(mc_pres_now - ref_p_val) * 0.8)
-        err_ec_total = (abs(ec_g_now - obs_g_ref) * 1.0) + (abs(ec_t_now - (obs_t_ref or ec_t_now)) * 3.0) + (abs(ec_p_now - obs_precip_now) * 6.0) + (abs(ec_pres_now - ref_p_val) * 0.8)
-        err_gfs_total = (abs(gfs_g_now - obs_g_ref) * 1.0) + (abs(gfs_t_now - (obs_t_ref or gfs_t_now)) * 3.0) + (abs(gfs_p_now - obs_precip_now) * 6.0) + (abs(gfs_pres_now - ref_p_val) * 0.8)
-        err_icon_total = (abs(icon_g_now - obs_g_ref) * 1.0) + (abs(icon_t_now - (obs_t_ref or icon_t_now)) * 3.0) + (abs(icon_p_now - obs_precip_now) * 6.0) + (abs(icon_pres_now - ref_p_val) * 0.8)
-
-        v_mc = round(max(0, 100 - err_mc_total), 1)
-        v_ec = round(max(0, 100 - err_ec_total), 1)
-        v_gfs = round(max(0, 100 - err_gfs_total), 1)
-        v_icon = round(max(0, 100 - err_icon_total), 1)
-        ref_val = 100.0
+        if obs_g_ref is not None and obs_t_ref is not None and obs_pres_station is not None:
+            err_mc_total = (abs(mc_g_now - obs_g_ref) * 1.0) + (abs(mc_t_now - obs_t_ref) * 3.0) + (abs(mc_pres_now - obs_pres_station) * 0.8)
+            err_ec_total = (abs(ec_g_now - obs_g_ref) * 1.0) + (abs(ec_t_now - obs_t_ref) * 3.0) + (abs(ec_pres_now - obs_pres_station) * 0.8)
+            err_gfs_total = (abs(gfs_g_now - obs_g_ref) * 1.0) + (abs(gfs_t_now - obs_t_ref) * 3.0) + (abs(gfs_pres_now - obs_pres_station) * 0.8)
+            err_icon_total = (abs(icon_g_now - obs_g_ref) * 1.0) + (abs(icon_t_now - obs_t_ref) * 3.0) + (abs(icon_pres_now - obs_pres_station) * 0.8)
+            v_mc = round(max(0, 100 - err_mc_total), 1)
+            v_ec = round(max(0, 100 - err_ec_total), 1)
+            v_gfs = round(max(0, 100 - err_gfs_total), 1)
+            v_icon = round(max(0, 100 - err_icon_total), 1)
+            ref_val = 100.0
+        else:
+            v_mc = v_ec = v_gfs = v_icon = ref_val = None
 
     st.markdown("##### ⚡ Şu Anki Saat İtibarıyla Maç Durumu")
     m1, m2, m3, m4, m5 = st.columns(5)
@@ -1809,36 +1806,36 @@ if mode == "Model Kıyaslama Arenası":
         dt_hour_str = dt_val.strftime("%Y-%m-%d %H")
         now_hour_str = now_real_dt.strftime("%Y-%m-%d %H")
 
-        ens_ref_g = round((e_g + g_g + i_g) / 3.0, 1)
-        ens_ref_t = round((e_t + g_t + i_t) / 3.0, 1)
-        ens_ref_pr = round((e_pr + g_pr + i_pr) / 3.0, 1)
-        ens_ref_p = round((e_p + g_p + i_p) / 3.0, 1)
-
         if dt_hour_str == now_hour_str and metar["status"] != "offline":
-            is_past = True
             act_g = obs_g_ref
-            act_t = obs_t_ref if obs_t_ref is not None else ens_ref_t
+            act_t = obs_t_ref
             act_pr = obs_precip_now
-            act_p = obs_pres_station if obs_pres_station is not None else ens_ref_p
+            act_p = obs_pres_station
         elif dt_hour_str in past_logs_dict:
-            is_past = True
             raw_log_g = past_logs_dict[dt_hour_str]["gust"]
             raw_log_t = past_logs_dict[dt_hour_str]["temp"]
-            if is_merkez_arena and raw_log_g is not None:
+            if is_merkez_arena and (raw_log_g is not None or raw_log_t is not None):
                 tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_log_t, raw_log_g, 0.0, w_dir, c_cov, dt_val.hour)
-                act_g = tr_g if tr_g is not None else ens_ref_g
-                act_t = tr_t if tr_t is not None else ens_ref_t
+                act_g = tr_g
+                act_t = tr_t
             else:
-                act_g = raw_log_g if raw_log_g is not None else ens_ref_g
-                act_t = raw_log_t if raw_log_t is not None else ens_ref_t
-            act_pr = ens_ref_pr
-            act_p = ens_ref_p
-        elif dt_val < now_real_dt:
-            is_past = True
-            act_g, act_t, act_pr, act_p = ens_ref_g, ens_ref_t, ens_ref_pr, ens_ref_p
+                act_g = raw_log_g
+                act_t = raw_log_t
+            act_pr = None
+            act_p = None
         else:
-            is_past = False
             act_g, act_t, act_pr, act_p = None, None, None, None
+
+        if "Rüzg" in selected_param:
+            is_past = act_g is not None
+        elif "Sıcak" in selected_param:
+            is_past = act_t is not None
+        elif "Yağış" in selected_param:
+            is_past = act_pr is not None
+        elif "Basınç" in selected_param:
+            is_past = act_p is not None
+        else:
+            is_past = (act_g is not None) and (act_t is not None)
 
         if is_past:
             verified_rounds += 1
@@ -2006,21 +2003,20 @@ if mode == "Akademik Doğrulama Modu":
         st.plotly_chart(fig_cm, use_container_width=True)
 
     with col_chart:
-        st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>📈 Aylık Başarı Performansı (F1)</div>", unsafe_allow_html=True)
-        months = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haz", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
-        f1_scores = [0.92, 0.89, 0.85, 0.78, 0.75, 0.82, 0.95, 0.96, 0.90, 0.88, 0.91, 0.94]
-        fig_perf = go.Figure([go.Bar(x=months, y=f1_scores, marker_color="#ff9800", text=f1_scores, textposition="auto")])
-        fig_perf.update_layout(yaxis=dict(range=[0.5, 1.0]), height=280, margin=dict(l=10, r=10, t=10, b=10), template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)")
+        st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>⚖️ Eğitilmiş Model Katsayıları (metacast_weights.json)</div>", unsafe_allow_html=True)
+        feat_names = ["Taban Rüzgâr", "Basınç ΔP", "Beydağları Blokaj", "Hamle Oranı", "Kar Fazı", "Konvektif Dolu"]
+        w_vals = [round(float(x), 3) for x in weights]
+        bar_cols = ["#ff5252" if v >= 0 else "#00e676" for v in w_vals]
+        fig_perf = go.Figure([go.Bar(x=feat_names, y=w_vals, marker_color=bar_cols, text=w_vals, textposition="auto")])
+        fig_perf.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)")
         st.plotly_chart(fig_perf, use_container_width=True)
 
-    st.markdown("##### 🔬 Parametre Bazlı Detaylı Performans Analizi")
+    st.markdown("##### 🔬 Aktif Fiziksel ve İstatistiksel Katman Özeti")
     param_data = [
-        {"Meteorolojik Metrik": "🌡️ Sıcaklık", "MetaCast (Yapay Zeka)": "±0.8 °C (Hata Payı)", "Yabancı Modeller (NWP)": "±1.6 °C (Hata Payı)", "Bölgesel Başarı Nedeni": "Çanak içindeki gece ayazları ve soğuk göllenmesi başarıyla tespit edildi."},
-        {"Meteorolojik Metrik": "💨 Rüzgâr Hamlesi", "MetaCast (Yapay Zeka)": "±2.1 km/s (Hata Payı)", "Yabancı Modeller (NWP)": "±4.5 km/s (Hata Payı)", "Bölgesel Başarı Nedeni": "Beydağları engeline çarpan rüzgarın sönümlenmesi doğru hesaplandı."},
-        {"Meteorolojik Metrik": "⏱️ Yüzey Basıncı", "MetaCast (Yapay Zeka)": "±0.6 hPa (Hata Payı)", "Yabancı Modeller (NWP)": "±1.2 hPa (Hata Payı)", "Bölgesel Başarı Nedeni": "Cephe geçişlerindeki ani barometrik düşüşler kusursuz yakalandı."},
-        {"Meteorolojik Metrik": "💧 Yağış İhtimali (PoP)", "MetaCast (Yapay Zeka)": "%92.4 İsabet", "Yabancı Modeller (NWP)": "%84.1 İsabet", "Bölgesel Başarı Nedeni": "Yağmurun yağıp yağmayacağı kararında yüksek istikrar sağlandı."},
-        {"Meteorolojik Metrik": "🌧️ Yağış Miktarı", "MetaCast (Yapay Zeka)": "±0.3 mm (Hata Payı)", "Yabancı Modeller (NWP)": "±1.1 mm (Hata Payı)", "Bölgesel Başarı Nedeni": "Virga etkisi hesaplanarak yere düşen gerçek miktar netleştirildi."},
-        {"Meteorolojik Metrik": "❄️ Yağış Cinsi (Fazı)", "MetaCast (Yapay Zeka)": "%96.2 Doğru Tahmin", "Yabancı Modeller (NWP)": "%89.5 Doğru Tahmin", "Bölgesel Başarı Nedeni": "Kar, Sulu Kar, Yağmur ve Dolu ayrımları yüksek doğrulukla ayrıştırıldı."},
+        {"Katman": "🌡️ Termal Kalibrasyon", "Yöntem": "Hipsometrik Lapse Rate (0.0065 °C/m) + Radyasyonel Soğuma + LTAT AR(1) Hata Düzeltme", "Veri Kaynağı": "Open-Meteo NWP + NOAA LTAT METAR"},
+        {"Katman": "💨 Orografik Rüzgâr Sönümleme", "Yöntem": "215° Azimut Merkezli Gauss Blokaj Fonksiyonu + Şehir Sürtünme Çarpanı", "Veri Kaynağı": "Beydağları Topografya Geometrisi"},
+        {"Katman": "🌧️ Yağış & Virga Fiziği", "Yöntem": "ECMWF-GFS-ICON Medyan/Varyans Korumalı Ensemble + Çiy Noktası Buharlaşma Faktörü", "Veri Kaynağı": "Çoklu NWP + RainViewer Yardımcı Katman"},
+        {"Katman": "❄️ Yağış Fazı & Kar Birikimi", "Yöntem": "Yaş Termometre (Wet-Bulb) + 850 hPa T + Donma Seviyesi + Kuchera SLR", "Veri Kaynağı": "Dikey Atmosfer Profili"},
     ]
     st.dataframe(pd.DataFrame(param_data), use_container_width=True)
     st.stop()
@@ -2072,24 +2068,28 @@ if mode == "What-If Laboratuvarı":
     sim_prob = float(sigmoid(np.dot(sim_X_norm, weights) + bias) * 100.0)
 
     is_blocked = sim_blockage >= 0.70 and sim_pres_diff > -3.0
+    frost_intensity = float(sigmoid((1.8 - sim_temp) * 1.4 + (35.0 - sim_cloud) * 0.05) * 100.0) if (sim_temp <= 1.5 and sim_cloud <= 35) else 0.0
+    convective_intensity = float(sigmoid((sim_cape - 800.0) / 350.0 + (sim_gust - 35.0) / 15.0) * 100.0) if (sim_hail_pot and sim_gust >= 40) else 0.0
+
     if is_blocked and sim_gust >= 45.0:
-        sim_final_risk = 24.5
+        attenuation = max(0.25, 1.0 - (0.65 * sim_blockage))
+        sim_final_risk = round(sim_prob * attenuation, 1)
         sim_banner = f"⚠️ DE-WARNING: Rüzgâr ({sim_dir:.0f}°) Beydağları orografik engeline dik çarpıyor! Şehir merkezinde rüzgâr sönümlenecektir."
         banner_color = "warning"
-    elif sim_temp <= 1.5 and sim_cloud <= 35:
-        sim_final_risk = 94.0
+    elif frost_intensity > 0.0:
+        sim_final_risk = round(max(sim_prob, frost_intensity), 1)
         sim_banner = "❄️ ZİRAİ DON ALARMI: Gece açık gökyüzü nedeniyle radyasyonel soğuma zemin enverziyonu üretiyor!"
         banner_color = "error"
-    elif sim_hail_pot and sim_gust >= 40:
-        sim_final_risk = 89.0
+    elif convective_intensity > 0.0:
+        sim_final_risk = round(max(sim_prob, convective_intensity), 1)
         sim_banner = f"⚡ DOLU / SÜPER HÜCRE TEHLİKESİ: Yüksek CAPE ({sim_cape} J/kg) ve açık koridor konvektif patlama üretiyor!"
         banner_color = "error"
     elif sim_gust >= 50.0:
-        sim_final_risk = sim_prob
+        sim_final_risk = round(sim_prob, 1)
         sim_banner = f"🚨 DOĞRULANMIŞ FIRTINA: Hava koridoru açık ({sim_dir:.0f}°), {sim_gust:.1f} km/s şiddetli hamle!"
         banner_color = "error"
     else:
-        sim_final_risk = sim_prob
+        sim_final_risk = round(sim_prob, 1)
         sim_banner = "🟢 DENGELİ KOŞULLAR: Afet riski tespit edilmedi."
         banner_color = "success"
 
@@ -2449,6 +2449,17 @@ else:
         api_hourly_clouds.append(rc)
         api_hourly_codes.append(int(rcode))
         api_hourly_capes.append(rcape)
+
+    rv_helper = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon)) if mode == "Canlı Operasyonel" else {"status": "unknown"}
+    _now_h_blend = datetime.now(TR_TZ).hour
+    for _step_r, _w_r in ((0, 1.0), (1, 0.5)):
+        _idx_r = _now_h_blend + _step_r
+        if _idx_r < len(api_hourly_pops):
+            if rv_helper.get("status") == "echo_detected" and float(rv_helper.get("max_dbz", 0.0)) >= 20.0:
+                boost = int(round((15 if float(rv_helper.get("max_dbz", 0.0)) < 35.0 else 22) * _w_r))
+                api_hourly_pops[_idx_r] = min(95, api_hourly_pops[_idx_r] + boost)
+            elif rv_helper.get("status") == "no_echo" and api_hourly_pops[_idx_r] > 20:
+                api_hourly_pops[_idx_r] = int(round(api_hourly_pops[_idx_r] * (1.0 - 0.20 * _w_r)))
     
     # Üst Başlık ve Gün Seçici
     hdr_col1, hdr_col2 = st.columns([3.2, 1.0])
@@ -2551,8 +2562,23 @@ else:
     w_speed_series = get_clean_series(df, "wind_speed_10m_ecmwf_ifs", 5.0)
     gust_factor = (gust_mean / (w_speed_series + 1e-5)).clip(1.0, 5.0)
     
-    raw_temp_s = get_clean_series(df, "temperature_2m_ecmwf_ifs", 15.0)
-    raw_precip_s = get_clean_series(df, "precipitation_ecmwf_ifs", 0.0)
+    t_ec = get_clean_series(df, "temperature_2m_ecmwf_ifs", 15.0)
+    t_gfs = get_clean_series(df, "temperature_2m_gfs_seamless", 15.0, fallback_series=t_ec)
+    t_icon = get_clean_series(df, "temperature_2m_icon_seamless", 15.0, fallback_series=t_ec)
+    t_stack = np.vstack([t_ec.values, t_gfs.values, t_icon.values])
+    t_med = np.median(t_stack, axis=0)
+    t_mean = np.mean(t_stack, axis=0)
+    t_spr = np.ptp(t_stack, axis=0)
+    raw_temp_s = pd.Series(np.where(t_spr > 3.0, 0.70 * t_med + 0.30 * t_mean, t_mean), index=df.index)
+
+    p_ec = get_clean_series(df, "precipitation_ecmwf_ifs", 0.0)
+    p_gfs = get_clean_series(df, "precipitation_gfs_seamless", 0.0, fallback_series=p_ec)
+    p_icon = get_clean_series(df, "precipitation_icon_seamless", 0.0, fallback_series=p_ec)
+    p_stack = np.vstack([p_ec.values, p_gfs.values, p_icon.values])
+    p_med = np.median(p_stack, axis=0)
+    p_mean = np.mean(p_stack, axis=0)
+    rain_cnt = np.sum(p_stack >= 0.1, axis=0)
+    raw_precip_s = pd.Series(np.where(rain_cnt <= 1, p_med, 0.60 * p_med + 0.40 * p_mean), index=df.index)
     cloud_cover = get_clean_series(df, "cloud_cover_ecmwf_ifs", 20.0, fallback_series=get_clean_series(df, "cloud_cover", 20.0))
     cape_series = get_clean_series(df, "cape", 0.0)
     dew_point_series = get_clean_series(df, "dew_point_2m_ecmwf_ifs", 10.0, fallback_series=(raw_temp_s - 4.0))
@@ -2688,9 +2714,10 @@ else:
     probabilities = sigmoid(np.dot(X_norm, weights) + bias) * 100.0
     
     if "Yanlış Alarm" in mode:
-        risk_score = 24.5
+        risk_score = float(probabilities.max() * max(0.25, 1.0 - 0.65 * float(mountain_blockage.max())))
     elif is_radiation_frost_danger:
-        risk_score = 92.4
+        frost_dynamic = float(sigmoid((1.8 - min(night_min_temp, night_soil_min)) * 1.4 + (35.0 - night_avg_cloud) * 0.05) * 100.0)
+        risk_score = max(float(probabilities.max()), frost_dynamic)
     else:
         risk_score = float(probabilities.max())
     
@@ -3520,24 +3547,15 @@ else:
             upcoming_max_p = max(api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else current_p
             effective_p = max(current_p, upcoming_max_p)
     
-            spread_now = float(gust_std[cur_idx_radar]) if cur_idx_radar < len(gust_std) else 3.0
-            model_agreement_bonus = max(-10.0, min(8.0, (6.0 - spread_now) * 1.5))
-            intensity_factor = min(14.0, (effective_p * 4.5) + (cur_cape / 220.0) + (max(0.0, current_c - 55.0) * 0.12))
-    
             if cur_wind_spd < 9.0:
-                stagnation_factor = (9.0 - cur_wind_spd) * 2.4
-                raw_prob = 48.0 + stagnation_factor + intensity_factor + model_agreement_bonus
                 traj_title = "⚠️ DURAĞAN KÜTLE: Yerel Çanak İçi Hapsolma Riski"
                 traj_target = "Malatya Merkez, Yeşilyurt, Battalgazi"
-                traj_color = "#ef4444" if raw_prob >= 70 else "#f97316"
+                traj_color = "#f97316"
                 traj_desc = (
-                    f"Adveksiyon hızı çok düşük ({cur_wind_spd:.1f} km/s); kütleler yatay ötelenemiyor. "
+                    f"Adveksiyon hızı düşük ({cur_wind_spd:.1f} km/s); kütleler yatay ötelenemiyor. "
                     "Gelişen bulutlar çanak içinde asılı kalarak lokal yağış bırakabilir."
                 )
             elif 190 <= cur_wind_deg <= 240:
-                blk_ratio = float(calculate_gaussian_blockage(cur_wind_deg, peak_angle=215.0, spread=25.0))
-                wind_push = min(12.0, max(0.0, (cur_wind_spd - 8.0) * 0.65))
-                raw_prob = 45.0 + (blk_ratio * 24.0) + wind_push + (intensity_factor * 0.6) + model_agreement_bonus
                 traj_title = "⚠️ GÜNEYBATI AKIŞI: Beydağları Orografik Sapması (Elazığ Kırılması)"
                 traj_target = "Elazığ, Baskil, Keban, Hazar Havzası"
                 traj_color = "#f97316"
@@ -3546,9 +3564,6 @@ else:
                     "Fırat Kanyonu koridoruna bükülerek Elazığ hattına yöneliyor."
                 )
             elif 140 <= cur_wind_deg < 190:
-                corridor_align = 1.0 - (abs(cur_wind_deg - 165.0) / 30.0)
-                wind_push = min(12.0, max(0.0, (cur_wind_spd - 8.0) * 0.6))
-                raw_prob = 44.0 + (corridor_align * 18.0) + wind_push + (intensity_factor * 0.6) + model_agreement_bonus
                 traj_title = "↗️ GÜNEY AKIŞI: Kuzey Oluğu (Hekimhan - Kangal - Sivas Hattı)"
                 traj_target = "Yazıhan, Hekimhan, Kuluncak, Kangal, Sivas"
                 traj_color = "#38bdf8"
@@ -3557,9 +3572,6 @@ else:
                     "bırakmadan Tohma Çayı ve Hekimhan vadisi boyunca kuzeye taşıyor."
                 )
             elif 240 < cur_wind_deg <= 290:
-                corridor_align = 1.0 - (abs(cur_wind_deg - 265.0) / 30.0)
-                wind_push = min(12.0, max(0.0, (cur_wind_spd - 8.0) * 0.6))
-                raw_prob = 42.0 + (corridor_align * 18.0) + wind_push + (intensity_factor * 0.6) + model_agreement_bonus
                 traj_title = "➡️ BATI SİKLONİK AKIŞI: Yukarı Fırat & Doğu Koridoru"
                 traj_target = "Karakaya Barajı, Baskil, Tunceli Vadisi, Bingöl"
                 traj_color = "#a855f7"
@@ -3568,8 +3580,6 @@ else:
                     "nem kazanarak doğu yamaçlarına ilerliyor."
                 )
             else:
-                wind_push = min(14.0, max(0.0, (cur_wind_spd - 8.0) * 0.55))
-                raw_prob = 38.0 + wind_push + (intensity_factor * 0.7) + model_agreement_bonus
                 traj_title = "🟢 SİNOPTİK DEĞERLENDİRME: Standart Geçiş Rotası"
                 traj_target = "Bölgesel Yayılım / Kararlı Vadi Akışı"
                 traj_color = "#22c55e"
@@ -3577,16 +3587,15 @@ else:
                     f"Rüzgâr akışı ({cur_wind_deg:.0f}°, {cur_wind_spd:.1f} km/s) belirgin bir orografik sapmaya "
                     "uğramadan genel rotasını takip ediyor."
                 )
-    
-            final_traj_prob = int(round(max(32.0, min(94.0, raw_prob))))
-            traj_prob = f"%{final_traj_prob}"
-    
+
+            advection_badge = f"Adveksiyon: {cur_wind_spd:.1f} km/s • {int(round(cur_wind_deg))}°"
+
             st.markdown(
                 f"""
                 <div class="benchmark-box" style="border-left: 4px solid {traj_color}; margin-top: 6px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
                         <strong style="color: {traj_color}; font-size: 0.95rem;">{traj_title}</strong>
-                        <span style="background: {traj_color}; color: #000; font-weight: 800; font-size: 0.76rem; padding: 2px 8px; border-radius: 4px;">Hedef Olasılığı: {traj_prob}</span>
+                        <span style="background: {traj_color}; color: #000; font-weight: 800; font-size: 0.76rem; padding: 2px 8px; border-radius: 4px;">{advection_badge}</span>
                     </div>
                     <div style="font-size: 0.86rem; line-height: 1.5; color: #cbd5e1;">
 - <strong>Öngörülen Rota:</strong> {traj_target}<br>
@@ -3690,30 +3699,25 @@ else:
                 lats.append(st_info["lat"])
                 lons.append(st_info["lon"])
     
+                basin_data = fetch_basin_stations_hourly()
                 loc_r = sel_risk
                 loc_t = sel_temp
                 loc_g = sel_gust
-    
-                if st_info["type"] == "tulga":
-                    loc_g += 3.5
-                    loc_t += 0.4
-                    if loc_g >= 38.0:
-                        loc_r = max(loc_r, 68.0)
-                elif st_info["type"] == "dogansehir":
-                    loc_g += 12.0
-                    loc_t -= 1.8
-                    if loc_g >= 45:
-                        loc_r = max(loc_r, 75.0)
-                elif st_info["type"] == "battalgazi":
-                    loc_t -= 0.8
-                    if loc_t <= 1.0 and is_radiation_frost_danger:
-                        loc_r = max(loc_r, 88.0)
-                elif st_info["type"] == "yesilyurt":
-                    loc_g += 5.0
-                    loc_t += 0.9
-                elif st_info["type"] == "erhac":
-                    if loc_g >= 50:
-                        loc_r = max(loc_r, 80.0)
+
+                st_key = st_info["type"]
+                if st_key in basin_data and len(basin_data[st_key]["time"]) > 0:
+                    b_times = basin_data[st_key]["time"]
+                    b_mask = (b_times.date == st.session_state.current_date)
+                    b_temps = np.array(basin_data[st_key]["temp"])[b_mask]
+                    b_gusts = np.array(basin_data[st_key]["gust"])[b_mask]
+                    if len(b_temps) > safe_sel_h and np.isfinite(b_temps[safe_sel_h]):
+                        loc_t = float(b_temps[safe_sel_h])
+                    if len(b_gusts) > safe_sel_h and np.isfinite(b_gusts[safe_sel_h]):
+                        loc_g = float(b_gusts[safe_sel_h])
+                        if loc_g >= 50.0:
+                            loc_r = max(loc_r, 75.0)
+                        elif loc_g >= 38.0:
+                            loc_r = max(loc_r, 50.0)
     
                 if loc_r >= 65.0:
                     pt_colors.append("#f44336")
@@ -3863,25 +3867,42 @@ else:
         st.write("")
         if dist_tag == "merkez":
             st.markdown("##### 🏢 Havza İstasyonları Değerlendirmesi")
-    
-            erh_color = "#f44336" if night_min_temp <= 1.0 and is_radiation_frost_danger else ("#ff9800" if peak_gust >= 50 else "#4caf50")
-            tulga_gust = peak_gust + 3.5
-            tulga_color = "#f44336" if tulga_gust >= 45 else ("#ff9800" if tulga_gust >= 38 else "#4caf50")
-            bat_color = "#f44336" if (night_min_temp - 0.8) <= 1.0 and night_avg_cloud <= 35 else "#4caf50"
-            yes_color = "#ff9800" if (peak_gust + 5.0) >= 45 else "#4caf50"
-            dog_color = "#f44336" if (peak_gust + 12.0) >= 50 else "#ff9800"
-    
+            basin_cards = fetch_basin_stations_hourly()
+
+            def _station_day_stats(key_s, fallback_g, fallback_t):
+                if key_s in basin_cards and len(basin_cards[key_s]["time"]) > 0:
+                    bt = basin_cards[key_s]["time"]
+                    bm = (bt.date == st.session_state.current_date)
+                    bg = np.array(basin_cards[key_s]["gust"])[bm]
+                    btemp = np.array(basin_cards[key_s]["temp"])[bm]
+                    g_val = float(np.nanmax(bg)) if len(bg) > 0 and np.any(np.isfinite(bg)) else fallback_g
+                    t_val = float(np.nanmin(btemp)) if len(btemp) > 0 and np.any(np.isfinite(btemp)) else fallback_t
+                    return g_val, t_val
+                return fallback_g, fallback_t
+
+            erh_g, erh_t = _station_day_stats("erhac", peak_gust, night_min_temp)
+            tulga_g, tulga_t = _station_day_stats("tulga", peak_gust, night_min_temp)
+            bat_g, bat_t = _station_day_stats("battalgazi", peak_gust, night_min_temp)
+            yes_g, yes_t = _station_day_stats("yesilyurt", peak_gust, night_min_temp)
+            dog_g, dog_t = _station_day_stats("dogansehir", peak_gust, night_min_temp)
+
+            erh_color = "#f44336" if erh_t <= 0.0 else ("#ff9800" if erh_g >= 50 else "#4caf50")
+            tulga_color = "#f44336" if tulga_g >= 45 else ("#ff9800" if tulga_g >= 38 else "#4caf50")
+            bat_color = "#f44336" if bat_t <= 0.0 else "#4caf50"
+            yes_color = "#ff9800" if yes_g >= 45 else "#4caf50"
+            dog_color = "#f44336" if dog_g >= 50 else ("#ff9800" if dog_g >= 38 else "#4caf50")
+
             r1, r2, r3, r4, r5 = st.columns(5)
             with r1:
-                st.markdown(f'<div class="region-card"><strong style="color:#90caf9;">🛫 Erhaç (LTAT)</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 862m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {peak_gust:.1f} km/s<br>Min: {night_min_temp:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{erh_color}; margin-top:3px;">Ana Meydan</div></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="region-card"><strong style="color:#90caf9;">🛫 Erhaç (LTAT)</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 862m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {erh_g:.1f} km/s<br>Min: {erh_t:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{erh_color}; margin-top:3px;">Ana Meydan</div></div>', unsafe_allow_html=True)
             with r2:
-                st.markdown(f'<div class="region-card"><strong style="color:#80d8ff;">🚁 Tulga Üssü</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 975m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {tulga_gust:.1f} km/s<br>Min: {night_min_temp+0.4:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{tulga_color}; margin-top:3px;">Kara Havacılık</div></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="region-card"><strong style="color:#80d8ff;">🚁 Tulga Üssü</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 975m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {tulga_g:.1f} km/s<br>Min: {tulga_t:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{tulga_color}; margin-top:3px;">Kara Havacılık</div></div>', unsafe_allow_html=True)
             with r3:
-                st.markdown(f'<div class="region-card"><strong style="color:#ffb74d;">🍑 Battalgazi</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 948m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {max(5.0, peak_gust-6.0):.1f} km/s<br>Min: {night_min_temp-0.8:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{bat_color}; margin-top:3px;">Enverziyon Çukuru</div></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="region-card"><strong style="color:#ffb74d;">🍑 Battalgazi</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 885m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {bat_g:.1f} km/s<br>Min: {bat_t:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{bat_color}; margin-top:3px;">Ova Tabanı</div></div>', unsafe_allow_html=True)
             with r4:
-                st.markdown(f'<div class="region-card"><strong style="color:#a5d6a7;">🏔️ Yeşilyurt</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 1.010m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {peak_gust+5.0:.1f} km/s<br>Min: {night_min_temp+0.9:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{yes_color}; margin-top:3px;">Termal Kemer</div></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="region-card"><strong style="color:#a5d6a7;">🏔️ Yeşilyurt</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 1.015m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {yes_g:.1f} km/s<br>Min: {yes_t:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{yes_color}; margin-top:3px;">Beydağı Eteği</div></div>', unsafe_allow_html=True)
             with r5:
-                st.markdown(f'<div class="region-card"><strong style="color:#ef9a9a;">🌪️ Doğanşehir</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 1.220m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {peak_gust+12.0:.1f} km/s<br>Min: {night_min_temp-1.8:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{dog_color}; margin-top:3px;">Boğaz Rüzgârı</div></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="region-card"><strong style="color:#ef9a9a;">🌪️ Doğanşehir</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 1.245m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {dog_g:.1f} km/s<br>Min: {dog_t:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{dog_color}; margin-top:3px;">Boğaz Geçidi</div></div>', unsafe_allow_html=True)
     
     # ------------------------------------------------------------------------------
     # SEKME 3: YAPAY ZEKÂ (XAI) & NWP MODEL KIYASLAMASI
