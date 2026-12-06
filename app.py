@@ -1422,6 +1422,47 @@ def fetch_basin_stations_hourly():
     return out
 
 
+@st.cache_data(ttl=900)
+def fetch_ltat_24h_metar_history():
+    """Erhaç (LTAT) istasyonunun son 24 saatlik gerçek METAR ölçümlerini saatlik sözlük olarak döndürür."""
+    url = "https://aviationweather.gov/api/data/metar?ids=LTAT&format=json&hours=24"
+    hist = {}
+    try:
+        r = requests.get(url, timeout=7)
+        if r.status_code == 200:
+            items = r.json()
+            if isinstance(items, list):
+                for item in items:
+                    obs_time = item.get("obsTime") or item.get("reportTime")
+                    if obs_time is None:
+                        continue
+                    if isinstance(obs_time, (int, float)):
+                        dt_tr = pd.to_datetime(obs_time, unit="s", utc=True).tz_convert(TR_TZ)
+                    else:
+                        dt_tr = pd.to_datetime(obs_time, utc=True).tz_convert(TR_TZ)
+                    h_key = dt_tr.strftime("%Y-%m-%d %H:00")
+                    wspd_kt = item.get("wspd")
+                    wgst_kt = item.get("wgst")
+                    gust_kmh = None
+                    if wgst_kt is not None:
+                        gust_kmh = round(float(wgst_kt) * 1.852, 1)
+                    elif wspd_kt is not None:
+                        gust_kmh = round(float(wspd_kt) * 1.852, 1)
+                    temp_c = float(item["temp"]) if item.get("temp") is not None else None
+                    altim_hpa = float(item["altim"]) if item.get("altim") is not None else None
+                    wx_str = str(item.get("wxString") or "").upper()
+                    has_wx = any(k in wx_str for k in ("RA", "SN", "DZ", "GR", "GS", "PL", "TS"))
+                    hist[h_key] = {
+                        "gust": gust_kmh,
+                        "temp": temp_c,
+                        "pres": altim_hpa,
+                        "precip": None if has_wx else 0.0,
+                    }
+    except Exception:
+        pass
+    return hist
+
+
 @st.cache_data(ttl=1200)
 def get_malatya_full_7day_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ):
     url = (
