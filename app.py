@@ -737,7 +737,11 @@ def diagnose_forecast_error_malatya(
     obs_t = float(metar_live["temp_c"])
     obs_wspd = float(metar_live.get("speed_kmh", 0.0))
     obs_gust = float(metar_live.get("gust_kmh", obs_wspd))
-    obs_wdir = float(metar_live.get("wdir_deg", 180.0))
+    _raw_wdir = metar_live.get("wdir_deg")
+    try:
+        obs_wdir = float(_raw_wdir) if _raw_wdir is not None else 180.0
+    except (ValueError, TypeError):
+        obs_wdir = 180.0
     obs_rh = float(metar_live.get("rh_pct")) if metar_live.get("rh_pct") is not None else 65.0
     dew_c = float(metar_live["dewp_c"]) if metar_live.get("dewp_c") is not None else (obs_t - 3.0)
     dew_spread = round(max(0.0, obs_t - dew_c), 1)
