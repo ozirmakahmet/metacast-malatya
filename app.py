@@ -684,49 +684,96 @@ def diagnose_forecast_error_malatya(
     metar_live: dict = None,
 ):
     """
-    Gerçek gözlem verisi bulunmadığında tahmin doğrulaması yapmaz.
-
-    ÖNEMLİ:
-    Open-Meteo Forecast API geçmiş saat verileri gerçek istasyon
-    gözlemi olarak kabul edilmez. Bu nedenle tahmin hatası ve
-    öğrenme kaydı üretilmez.
-
-    METAR verisi mevcut olsa bile, ölçümün zamanı ve konumu
-    hedef saat ve konumla doğrulanmadan geçmiş saat doğrulamasında
-    kullanılmaz.
+    Erhaç (LTAT) yer istasyonu telemetrisi mevcutsa ve incelenen konum
+    istasyonun temsil yarıçapı (<= 25 km) içindeyse gerçek termal sapmayı
+    hesaplar. Uzak ilçeler için sahte istasyon doğrulaması üretmez.
     """
+    dlat = math.radians(lat - LAT_ERHAC)
+    dlon = math.radians(lon - LON_ERHAC)
+    a = (
+        math.sin(dlat / 2.0) ** 2
+        + math.cos(math.radians(LAT_ERHAC))
+        * math.cos(math.radians(lat))
+        * math.sin(dlon / 2.0) ** 2
+    )
+    dist_to_ltat_km = 6371.0 * 2.0 * math.asin(math.sqrt(a))
+
+    if dist_to_ltat_km > 25.0:
+        return {
+            "status": "unknown",
+            "obs_time": target_hour_str,
+            "obs_snapshot": f"📋 Seçili konum Erhaç (LTAT) istasyonuna {dist_to_ltat_km:.1f} km uzaklıkta.",
+            "reasons": [
+                "İstasyon temsil yarıçapı (>25 km) dışında kalındığından LTAT ölçümüyle yerel hata kalibrasyonu uygulanmadı."
+            ],
+            "bias_t": 0.0,
+            "err_p": 0.0,
+            "precip_factor": 1.0,
+            "mechanism": "none",
+            "obs_wdir": None,
+            "obs_rh": None,
+            "obs_cloud": None,
+            "dew_spread": None,
+        }
+
+    if not metar_live or metar_live.get("status") != "online" or metar_live.get("temp_c") is None:
+        return {
+            "status": "unknown",
+            "obs_time": target_hour_str,
+            "obs_snapshot": f"📋 {target_hour_str} dilimi için canlı LTAT istasyon ölçümü alınamadı.",
+            "reasons": [
+                "Yer istasyonu verisi çevrimdışı veya eksik olduğundan tahmin hatası hesaplanmadı."
+            ],
+            "bias_t": 0.0,
+            "err_p": 0.0,
+            "precip_factor": 1.0,
+            "mechanism": "none",
+            "obs_wdir": None,
+            "obs_rh": None,
+            "obs_cloud": None,
+            "dew_spread": None,
+        }
+
+    obs_t = float(metar_live["temp_c"])
+    obs_wspd = float(metar_live.get("speed_kmh", 0.0))
+    obs_gust = float(metar_live.get("gust_kmh", obs_wspd))
+    obs_wdir = float(metar_live.get("wdir_deg", 180.0))
+    obs_rh = float(metar_live.get("rh_pct")) if metar_live.get("rh_pct") is not None else 65.0
+    dew_c = float(metar_live["dewp_c"]) if metar_live.get("dewp_c") is not None else (obs_t - 3.0)
+    dew_spread = round(max(0.0, obs_t - dew_c), 1)
+
+    err_t = round(float(target_model_temp) - obs_t, 2)
+    is_diagnosed = abs(err_t) >= 1.2
+    status_val = "diagnosed" if is_diagnosed else "accurate"
+
+    reasons = []
+    if is_diagnosed:
+        direction_txt = "sıcak (pozitif sapma)" if err_t > 0 else "soğuk (negatif sapma)"
+        reasons.append(
+            f"LTAT gerçek ölçümü {obs_t:.1f}°C iken model tahmini {target_model_temp:.1f}°C ({err_t:+.1f}°C {direction_txt})."
+        )
+    else:
+        reasons.append(
+            f"Model tahmini ({target_model_temp:.1f}°C) ile LTAT ölçümü ({obs_t:.1f}°C) ±1.2°C tolerans bandında uyumlu."
+        )
 
     return {
-        "status": "unknown",
+        "status": status_val,
         "obs_time": target_hour_str,
         "obs_snapshot": (
-            f"📋 {target_hour_str} saat dilimi için "
-            "gerçek gözlem verisiyle doğrulama yapılamadı."
+            f"📡 LTAT Yer Ölçümü ({dist_to_ltat_km:.1f} km): {obs_t:.1f}°C | "
+            f"Rüzgâr: {obs_wdir:.0f}° ({obs_wspd:.0f}/{obs_gust:.0f} km/s) | Nem: %{obs_rh:.0f}"
         ),
-        "reasons": [
-            (
-                "Gerçek istasyon gözlemi ile doğrulanmış veri "
-                "eşleştirmesi bulunmadığından tahmin hatası hesaplanmadı."
-            ),
-            (
-                "Open-Meteo geçmiş saat model verileri gerçek "
-                "ölçüm olarak kullanılmadı."
-            ),
-            (
-                "Bu nedenle öğrenme belleğine yeni kayıt eklenmedi "
-                "ve geçmiş hata üzerinden tahmin düzeltmesi yapılmadı."
-            ),
-        ],
-        "bias_t": 0.0,
+        "reasons": reasons,
+        "bias_t": err_t if is_diagnosed else 0.0,
         "err_p": 0.0,
         "precip_factor": 1.0,
         "mechanism": "none",
-        "obs_wdir": None,
-        "obs_rh": None,
-        "obs_cloud": None,
-        "dew_spread": None,
+        "obs_wdir": obs_wdir,
+        "obs_rh": obs_rh,
+        "obs_cloud": 50.0,
+        "dew_spread": dew_spread,
     }
-
 def init_learning_memory_db():
     """2020-2026 temel iklim bilgisinin üzerine canlı saha hatalarını ve nedenlerini biriktiren SQLite tablosu."""
     conn = sqlite3.connect("metacast_learning_memory.db")
@@ -2789,11 +2836,11 @@ else:
         blended_p = (0.7 * p_fac + 0.3 * h_p_ratio) if sim_cnt > 0 else p_fac
 
         if mech_val == "orographic_shadow":
-            geo_mult = blended_p if ptopo_data.get("elev", 950) < 1350 else max(0.85, blended_p)
+            geo_mult = blended_p if (ptopo_data.get("elev") or 950) < 1350 else max(0.85, blended_p)
             for step_i in range(4):
                 t_i = cur_h_idx + step_i
                 if t_i < len(precip_out):
-                    new_p = round(float(t_base.iloc[t_i]) * 0 + float(p_base.iloc[t_i]) * geo_mult, 2)
+                    new_p = round(float(p_base.iloc[t_i]) * geo_mult, 2)
                     precip_out.iloc[t_i] = new_p
                     a_i = day_offset + t_i
                     if a_i < len(api_p_out):
@@ -2876,10 +2923,16 @@ else:
         hour_lock_key = f"{closed_hour_prefix}_{dist_tag}_{ptopo_now['place_title']}"
 
         is_new_hour_event = st.session_state.get("last_logged_hour_key") != hour_lock_key
-        if is_new_hour_event and diag.get("status") != "unknown":
+        if (
+            is_new_hour_event
+            and diag.get("status") != "unknown"
+            and ptopo_now.get("elev") is not None
+            and diag.get("obs_wdir") is not None
+            and diag.get("obs_rh") is not None
+        ):
             mem_stats = save_and_query_learning_memory(
                 place_name=ptopo_now["place_title"],
-                elev=ptopo_now["elev"],
+                elev=float(ptopo_now["elev"]),
                 terrain_type=ptopo_now["terrain_label"],
                 wind_dir=float(diag.get("obs_wdir", 180.0)),
                 humidity=float(diag.get("obs_rh", 70.0)),
