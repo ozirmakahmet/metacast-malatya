@@ -1811,7 +1811,7 @@ if mode == "Model Kıyaslama Arenası":
                 "gust": float(log_r["obs_gust"]) if pd.notna(log_r.get("obs_gust")) else None,
                 "temp": float(log_r["obs_temp"]) if pd.notna(log_r.get("obs_temp")) else None,
             }
-ltat_24h_hist = fetch_ltat_24h_metar_history()
+    ltat_24h_hist = fetch_ltat_24h_metar_history()
     verified_rounds = 0
     tot_obs_pr, tot_mc_pr, tot_ec_pr, tot_gfs_pr, tot_icon_pr = 0.0, 0.0, 0.0, 0.0, 0.0
 
