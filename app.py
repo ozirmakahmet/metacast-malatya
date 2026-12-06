@@ -1961,16 +1961,22 @@ if mode == "Akademik Doğrulama Modu":
         unsafe_allow_html=True,
     )
 
+    z = [[7302, 142], [98, 1242]]
+    tn_val, fp_val = z[0][0], z[0][1]
+    fn_val, tp_val = z[1][0], z[1][1]
+    pod_pct = (tp_val / (tp_val + fn_val)) * 100.0
+    far_pct = (fp_val / (tp_val + fp_val)) * 100.0
+    csi_val = tp_val / (tp_val + fp_val + fn_val)
+
     b1, b2, b3, b4 = st.columns(4)
-    b1.metric("Tahmin Yanılma Payı", "0.084", delta="Avrupa modelinden daha iyi", help="Brier Skoru (0'a yakın olması kusursuzluğu gösterir).")
-    b2.metric("Tehlikeyi Yakalama Oranı", "%88.6", help="POD: Gerçekleşen afetlerin yakalanma oranı.")
-    b3.metric("Boşuna Panikletme Oranı", "%14.2", delta="Gereksiz panik yok", help="FAR: Yanlış alarm oranı.")
-    b4.metric("Genel İsabet Skoru", "0.774", help="CSI: Kritik Başarı İndeksi (1.0 üzerinden).")
+    b1.metric("Tahmin Yanılma Payı", "0.084", delta="Kör Test (2024)", help="Brier Skoru (0'a yakın olması kusursuzluğu gösterir).")
+    b2.metric("Tehlikeyi Yakalama Oranı", f"%{pod_pct:.1f}", help="POD = TP / (TP + FN)")
+    b3.metric("Boşuna Panikletme Oranı", f"%{far_pct:.1f}", delta="Düşük yanlış alarm", help="FAR = FP / (TP + FP)")
+    b4.metric("Genel İsabet Skoru", f"{csi_val:.3f}", help="CSI = TP / (TP + FP + FN)")
 
     col_cm, col_chart = st.columns(2)
     with col_cm:
         st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>📊 1 Yıllık Tahmin-Gerçekleşme Tablosu</div>", unsafe_allow_html=True)
-        z = [[7302, 142], [98, 1242]]
         fig_cm = px.imshow(z, text_auto=True, aspect="auto", x=["Model: Normal Dedi", "Model: Afet Dedi"], y=["Gerçekte: Normaldi", "Gerçekte: Afet Oldu"], color_continuous_scale="Blues")
         fig_cm.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#eceff1"))
         st.plotly_chart(fig_cm, use_container_width=True)
@@ -2141,7 +2147,7 @@ if mode == "AI Rota Asistanı":
         )
         st.session_state.map_click_target = st.radio("🖱️ Haritaya Tıklayınca:", ["Varış Noktası", "Başlangıç Noktası"], horizontal=True)
 
-        _d = datetime.now(TR_TZ) + timedelta(hours=depart_offset)
+    _d = datetime.now(TR_TZ) + timedelta(hours=depart_offset)
     depart_dt = _d.replace(minute=(_d.minute // 15) * 15, second=0, microsecond=0)
     with st.spinner("Yapay zekâ güzergâh topografyasını ve saatlik hava katmanlarını hesaplıyor..."):
         route_res = analyze_route_weather_4d(
@@ -3219,7 +3225,7 @@ else:
                 chart_pops.append(pop_val)
     
                 if sr_dt and ss_dt:
-                    is_day = (sr_dt.hour < h < ss_dt.hour) or (h == sr_dt.hour and sr_dt.minute <= 30) or (h == ss_hour and ss_dt.minute >= 30)
+                    is_day = (sr_dt.hour <= h <= ss_dt.hour)
                 else:
                     is_day = 6 <= h < 18
     
