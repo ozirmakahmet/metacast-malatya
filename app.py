@@ -3879,42 +3879,46 @@ else:
         cur_xai_vec = X_norm[safe_sel_h]
         feature_contributions = cur_xai_vec * weights
     
+        raw_p_diff = float(pressure_diff.iloc[safe_sel_h])
+        raw_blk_pct = float(mountain_blockage.iloc[safe_sel_h]) * 100.0
+        raw_gf = float(gust_factor.iloc[safe_sel_h])
+
         feature_info = [
             {
-                "name": "Rüzgâr Taban Hızı",
+                "name": f"Rüzgâr Taban Hızı ({sel_speed:.1f} km/s)",
                 "val": float(feature_contributions[0]),
-                "pos_desc": "Sürekli taban rüzgârı yüksek; fırtına zeminini sürekli besliyor.",
-                "neg_desc": "Taban rüzgârı sakin; atmosferde sürekli bir fırtına akışı bulunmuyor.",
+                "pos_desc": "Taban rüzgârı havza ortalamasının üzerinde; dinamik rüzgâr baskısı artıyor.",
+                "neg_desc": "Taban rüzgârı sakin; sürekli bir rüzgâr akışı bulunmuyor.",
             },
             {
-                "name": "3 Saatlik Basınç Düşüşü (ΔP)",
+                "name": f"3 Saatlik Basınç Eğilimi ({raw_p_diff:+.1f} hPa)",
                 "val": float(feature_contributions[1]),
-                "pos_desc": "Basınç hızla düşüyor; havzaya dinamik bir alçak basınç / cephe yaklaşıyor.",
-                "neg_desc": "Basınç dengeli veya yükselişte; atmosferik stabilite korunuyor.",
+                "pos_desc": "Basınç değişimi kuzeyli soğuk cephe/yüksek basınç geçişini işaret ediyor.",
+                "neg_desc": "Basınç değişimi modelde afet riskini artırıcı yönde değil.",
             },
             {
-                "name": "Beydağları Blokajı (215°)",
+                "name": f"Beydağları Orografik Etkisi (%{raw_blk_pct:.0f})",
                 "val": float(feature_contributions[2]),
-                "pos_desc": "Hava koridoru açık; rüzgâr dağ engeline takılmadan ovaya iniyor.",
-                "neg_desc": "Rüzgâr Beydağları duvarına dik çarpıyor; kütle ovaya inemeden dağda sönümleniyor (De-Warning).",
+                "pos_desc": "Güneyli/Lodos akışı dağ hattında cephe yağışı ve orografik kaldırma üretiyor.",
+                "neg_desc": "Rüzgâr yönü orografik cephe tetiklemesi üretmiyor.",
             },
             {
-                "name": "Hamle Çarpanı (Gust Factor)",
+                "name": f"Hamle / Taban Oranı ({raw_gf:.2f}x)",
                 "val": float(feature_contributions[3]),
-                "pos_desc": "Ani rüzgâr darbeleri taban hızın çok üzerinde; savurucu türbülans baskısı yüksek.",
-                "neg_desc": "Rüzgâr esişi düzenli; sert hamle patlamaları beklenmiyor.",
+                "pos_desc": "Rüzgâr profili türbülanslı veya durgun ayaz rejimine kayıyor.",
+                "neg_desc": "Rüzgâr esiş rejimi dengeli; ek afet baskısı oluşturmuyor.",
             },
             {
                 "name": "Kar & Donma Fazı",
                 "val": float(feature_contributions[4]),
-                "pos_desc": "Sıcaklık donma eşiğinde; yağış kar fazına geçip zemin buzlanması riski üretiyor.",
-                "neg_desc": "Sıcaklık donma eşiğinin üzerinde; zemin buzlanması veya kar tehdidi yok.",
+                "pos_desc": "Yağış kar fazında veya yaş termometre donma eşiğinin altında.",
+                "neg_desc": "Kar fazı aktif değil.",
             },
             {
-                "name": "Konvektif Dolu İndeksi (CAPE)",
+                "name": "Konvektif Dolu / Sağanak Potansiyeli",
                 "val": float(feature_contributions[5]),
-                "pos_desc": "Yüksek termodinamik enerji; ani dolu ve süper hücre patlaması riski mevcut.",
-                "neg_desc": "Atmosfer konvektif olarak stabil; dolu veya fırtına bulutu enerjisi yok.",
+                "pos_desc": "Yüksek kararsızlık ve kuvvetli sağanak koşulları aktif.",
+                "neg_desc": "Konvektif dolu veya şiddetli oraj baskısı yok.",
             },
         ]
     
