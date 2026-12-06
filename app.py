@@ -1997,17 +1997,6 @@ if mode == "Akademik Doğrulama Modu":
     b2.metric("Tehlikeyi Yakalama Oranı", f"%{pod_pct:.1f}", help="POD = TP / (TP + FN)")
     b3.metric("Boşuna Panikletme Oranı", f"%{far_pct:.1f}", delta="Düşük yanlış alarm", help="FAR = FP / (TP + FP)")
     b4.metric("Genel İsabet Skoru", f"{csi_val:.3f}", help="CSI = TP / (TP + FP + FN)")
-    tn_val, fp_val = z[0][0], z[0][1]
-    fn_val, tp_val = z[1][0], z[1][1]
-    pod_pct = (tp_val / (tp_val + fn_val)) * 100.0
-    far_pct = (fp_val / (tp_val + fp_val)) * 100.0
-    csi_val = tp_val / (tp_val + fp_val + fn_val)
-
-    b1, b2, b3, b4 = st.columns(4)
-    b1.metric("Tahmin Yanılma Payı", "0.084", delta="Kör Test (2024)", help="Brier Skoru (0'a yakın olması kusursuzluğu gösterir).")
-    b2.metric("Tehlikeyi Yakalama Oranı", f"%{pod_pct:.1f}", help="POD = TP / (TP + FN)")
-    b3.metric("Boşuna Panikletme Oranı", f"%{far_pct:.1f}", delta="Düşük yanlış alarm", help="FAR = FP / (TP + FP)")
-    b4.metric("Genel İsabet Skoru", f"{csi_val:.3f}", help="CSI = TP / (TP + FP + FN)")
 
     col_cm, col_chart = st.columns(2)
     with col_cm:
@@ -2076,7 +2065,7 @@ if mode == "What-If Laboratuvarı":
     sim_blockage = float(calculate_gaussian_blockage(sim_dir))
     sim_gust_factor = min(5.0, max(1.0, sim_gust / (sim_speed + 1e-5)))
     sim_is_snow = 1.0 if sim_temp <= 1.5 else 0.0
-    sim_hail_pot = 1.0 if (sim_cape >= 900.0 or sim_temp >= 24.0) else 0.0
+    sim_hail_pot = 1.0 if (sim_cape >= 900.0 and sim_temp >= 18.0 and sim_gust >= 40.0) else 0.0
 
     sim_X = np.array([sim_speed, sim_pres_diff, sim_blockage, sim_gust_factor, sim_is_snow, sim_hail_pot])
     sim_X_norm = (sim_X - mean) / std
@@ -2755,7 +2744,9 @@ else:
 
     audit_hour_key = f"{datetime.now(TR_TZ).strftime('%Y-%m-%d %H')}_{dist_tag}"
     if mode == "Canlı Operasyonel" and dist_tag in ("merkez", "battalgazi", "yesilyurt", "erhac") and st.session_state.get("last_audit_log_key") != audit_hour_key:
-        log_validation_entry(mode, mod_gust_now, obs_gust, delta_wind, mod_temp_now, obs_temp, delta_temp, model_reliability_score, ", ".join(indep_hazards))
+        logged_ref_t = obs_temp if dist_tag == "erhac" else merkez_t_est
+        logged_ref_g = obs_gust if dist_tag == "erhac" else (merkez_g_est if merkez_g_est is not None else obs_gust)
+        log_validation_entry(mode, mod_gust_now, logged_ref_g, delta_wind, mod_temp_now, logged_ref_t, delta_temp, model_reliability_score, ", ".join(indep_hazards))
         st.session_state["last_audit_log_key"] = audit_hour_key
     
     feels_like_now = calculate_feels_like(merkez_t_est, merkez_g_est or obs_gust, metar.get("rh_pct") or 50.0)
@@ -3500,20 +3491,13 @@ else:
         current_c = float(cloud_cover.iloc[cur_idx_radar])
         upcoming_p = any(p > 0.05 for p in api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else False
     
-        has_active_radar_echo = (current_p > 0.05) or (current_c >= 55.0) or upcoming_p
-        if has_active_radar_echo:
-            _yy, _xx = np.mgrid[0:128, 0:128].astype(np.float32)
-            _rad = np.deg2rad(cur_wind_deg + 180.0)
-            _vx = float(np.cos(_rad) * max(cur_wind_spd, 4.0) * 0.18)
-            _vy = float(-np.sin(_rad) * max(cur_wind_spd, 4.0) * 0.18)
-            _intens = float(np.clip(max(current_p * 0.35, (current_c / 100.0) * 0.45), 0.15, 0.95))
-            _beydag = 1.0 + 0.30 * np.exp(-(((_yy / 128.0) - 0.78) ** 2) / 0.025)
-            _frames = np.stack([
-                np.clip(_intens * np.exp(-0.5 * (((_xx - (64.0 + _vx * t)) / 26.0) ** 2 + ((_yy - (64.0 + _vy * t)) / 18.0) ** 2)) * _beydag, 0.0, 1.0)
-                for t in range(-5, 1)
-            ], axis=0).astype(np.float32)
-            _ts_list = [datetime.now(TR_TZ).strftime("%Y%m%d_%H") + f"_{m:02d}" for m in range(0, 60, 10)]
-            archive_live_radar_sequence(_frames, _ts_list)
+        rv_echo = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon))
+        if rv_echo.get("status") == "echo_detected":
+            st.info(f"📡 **RainViewer Gerçek Radar Tespiti:** {rv_echo['summary']} (Kapsama oranı: %{rv_echo.get('echo_area_percent', 0)})")
+        elif rv_echo.get("status") in ("no_coverage", "insufficient_coverage"):
+            st.caption(f"ℹ️ {rv_echo['summary']}")
+
+        has_active_radar_echo = bool(rv_echo.get("active")) or (current_p > 0.05) or upcoming_p
     
         if not has_active_radar_echo:
             st.markdown(
