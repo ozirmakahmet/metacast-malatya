@@ -1100,11 +1100,12 @@ def apply_merkez_local_physics(raw_temp, raw_precip, raw_gust, wind_dir, cloud_c
     rad_cooling = (1.0 - cloud_cover / 100.0) * np.exp(-0.05 * raw_gust) if (is_night and cloud_cover <= 35.0 and raw_gust <= 15.0) else 0.0
     adj_temp = round(float(raw_temp - rad_cooling), 1)
     adj_gust = round(float(raw_gust), 1)
+    eff_dew = min(adj_temp, float(dew_point))
 
     if raw_precip <= 0.02:
         adj_precip = 0.0
     else:
-        dp_dep = max(0.0, adj_temp - float(dew_point))
+        dp_dep = max(0.0, adj_temp - eff_dew)
         evap_factor = float(np.exp(-0.12 * dp_dep))
         adj_precip = round(float(raw_precip * evap_factor), 1)
 
@@ -1202,8 +1203,8 @@ def validate_telemetry(temp, speed_kmh, gust_kmh, altim_hpa):
     valid_gust = gust_kmh
     if not (0.0 <= speed_kmh <= 200.0) or not (0.0 <= gust_kmh <= 220.0):
         warnings.append(f"Anormal Hamle ({gust_kmh} km/s)")
-        valid_speed = 0.0
-        valid_gust = 0.0
+        valid_speed = None
+        valid_gust = None
         is_valid = False
 
     valid_altim = altim_hpa
@@ -1286,8 +1287,8 @@ def fetch_live_metar():
             cloud_desc = parse_metar_clouds(raw_metar)
             return {
                 "status": "online" if is_valid else "degraded",
-                "speed_kmh": round(speed_kmh, 1),
-                "gust_kmh": round(gust_kmh, 1),
+                "speed_kmh": round(speed_kmh, 1) if speed_kmh is not None else None,
+                "gust_kmh": round(gust_kmh, 1) if gust_kmh is not None else None,
                 "wdir_deg": raw_wdir,
                 "temp_c": temp_c,
                 "dewp_c": raw_dewp,
@@ -1308,7 +1309,7 @@ def fetch_live_metar():
         pass
 
     return {
-        "status": "offline", "speed_kmh": 0.0, "gust_kmh": 0.0, "wdir_deg": 0, "temp_c": None,
+        "status": "offline", "speed_kmh": None, "gust_kmh": None, "wdir_deg": None, "temp_c": None,
         "dewp_c": None, "rh_pct": None, "altim_hpa": None, "visib_m": None,
         "is_hail": False, "is_ts": False, "is_fog": False, "is_snow": False, "is_rain": False,
         "cloud_desc": "İstasyon Bağlantısı Yok", "warnings": ["NOAA İstasyon verisi çevrimdışı."],
@@ -1498,7 +1499,11 @@ if total_calib_logs:
 
 # GENEL TELEMETRİ YÜKLEMESİ
 metar = fetch_live_metar()
-obs_gust = float(metar["gust_kmh"]) if metar.get("gust_kmh") else float(metar.get("speed_kmh", 0.0))
+obs_gust = (
+    float(metar["gust_kmh"])
+    if metar.get("gust_kmh") is not None
+    else (float(metar["speed_kmh"]) if metar.get("speed_kmh") is not None else None)
+)
 obs_temp = float(metar["temp_c"]) if metar.get("temp_c") is not None else None
 obs_pres = float(metar["altim_hpa"]) if metar.get("altim_hpa") else None
 
@@ -2707,9 +2712,9 @@ else:
         rel_badge = "⚪ Offline"
 
     indep_hazards = []
-    if obs_gust >= 50.0:
+    if obs_gust is not None and obs_gust >= 50.0:
         indep_hazards.append(f"Kuvvetli Fırtına ({obs_gust:.1f} km/s)")
-    elif obs_gust >= 35.0:
+    elif obs_gust is not None and obs_gust >= 35.0:
         indep_hazards.append(f"Sert Yer Hamlesi ({obs_gust:.1f} km/s)")
     if obs_temp is not None and obs_temp <= 0.0:
         indep_hazards.append(f"Aktif Zirai Don ({obs_temp:.1f}°C)")
@@ -2748,7 +2753,7 @@ else:
         if dist_tag == "merkez":
             st.metric(
                 label="📡 Erhaç (LTAT) İstasyonu",
-                value=f"{obs_gust} km/s",
+                value=f"{obs_gust} km/s" if obs_gust is not None else "Veri Yok",
                 delta=f"{int(obs_pres)} hPa • Nem {rh_display}" if obs_pres else f"Nem {rh_display}",
                 delta_color="off",
                 help=f"Ham METAR: {metar['raw']}",
@@ -3454,6 +3459,7 @@ else:
         </iframe>
         """
         st.components.v1.html(windy_radar_html, height=495)
+        st.caption("🛰️ Radar yansıtırlık verileri: Weather data by RainViewer | Görsel katman: Windy")
     
         now_hour_radar = datetime.now(TR_TZ).hour
         cur_idx_radar = now_hour_radar if now_hour_radar < len(df) else int(np.argmin(np.abs(df["time"].dt.hour - now_hour_radar)))
@@ -3870,7 +3876,7 @@ else:
         st.markdown("##### 🧠 Açıklanabilir Yapay Zekâ (XAI): Model Kararını Gerekçelendirme")
         st.caption(f"Saat {selected_time_str} itibarıyla yapay zekânın kararını şekillendiren fiziksel unsurlar:")
     
-        cur_xai_vec = X_norm[current_sel_h]
+        cur_xai_vec = X_norm[safe_sel_h]
         feature_contributions = cur_xai_vec * weights
     
         feature_info = [
