@@ -2185,6 +2185,7 @@ if mode == "AI Rota Asistanı":
 
     for seg in route_res["segments"]:
         pin_color = "#ef4444" if seg["risk_level"] == 2 else ("#f59e0b" if seg["risk_level"] == 1 else "#22c55e")
+        elev_txt = f"{seg['elev']} m" if seg.get("elev") is not None else "Veri yok"
         folium.CircleMarker(
             location=[seg["lat"], seg["lon"]],
             radius=8,
@@ -2192,7 +2193,8 @@ if mode == "AI Rota Asistanı":
             fill=True,
             fill_color=pin_color,
             fill_opacity=0.9,
-            popup=f"<b>{seg['eta_time']} ({seg['km']} km) • {seg['place']}</b><br>Rakım: {f\"{seg['elev']} m\" if seg['elev'] is not None else 'Veri yok'} ({seg['terrain']})<br>Sıcaklık: {seg['temp']}°C | Hamle: {seg['gust']} km/s<br>Durum: {', '.join(seg['risks'])}",
+            popup=f"<b>{seg['eta_time']} ({seg['km']} km) • {seg['place']}</b><br>Rakım: {elev_txt} ({seg['terrain']})<br>Sıcaklık: {seg['temp']}°C | Hamle: {seg['gust']} km/s<br>Durum: {', '.join(seg['risks'])}",
+        ).add_to(m)
 
     map_out = st_folium(m, height=400, use_container_width=True)
     if map_out and map_out.get("last_clicked"):
