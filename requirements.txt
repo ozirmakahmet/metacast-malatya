@@ -10,3 +10,4 @@ onnxruntime
 streamlit-js-eval
 folium
 streamlit-folium
+Pillow>=10.0.0
