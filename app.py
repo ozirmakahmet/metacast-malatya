@@ -51,8 +51,6 @@ MALATYA_DISTRICTS = {
 
 
 @st.cache_data(ttl=3600)
-
-@st.cache_data(ttl=3600)
 def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = True):
     """
     Konumun rakımını Open-Meteo Elevation API üzerinden alır.
@@ -335,8 +333,6 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         "segments": segments,
     }
 
-
-@st.cache_data(ttl=60)
 
 @st.cache_data(ttl=86400)
 def load_rainviewer_universal_blue_palette():
@@ -986,14 +982,24 @@ def calculate_gaussian_blockage(wind_dir, peak_angle=215.0, spread=35.0):
 def calculate_feels_like(temp_c, wind_kmh, rh=50.0):
     if temp_c is None:
         return None
-    if temp_c <= 10.0 and wind_kmh > 4.8:
+    if temp_c <= 10.0 and wind_kmh is not None and wind_kmh > 4.8:
         wc = 13.12 + 0.6215 * temp_c - 11.37 * (wind_kmh ** 0.16) + 0.3965 * temp_c * (wind_kmh ** 0.16)
         return round(wc, 1)
-    elif temp_c >= 27.0 and rh >= 40.0:
-        hi = -8.78469475556 + 1.61139411 * temp_c + 2.33854883889 * rh - 0.14611605 * temp_c * rh
+    elif temp_c >= 27.0 and rh is not None and rh >= 40.0:
+        t_val, r_val = float(temp_c), float(rh)
+        hi = (
+            -8.78469475556
+            + 1.61139411 * t_val
+            + 2.33854883889 * r_val
+            - 0.14611605 * t_val * r_val
+            - 0.012308094 * (t_val ** 2)
+            - 0.016424828 * (r_val ** 2)
+            + 0.002211732 * (t_val ** 2) * r_val
+            + 0.00072546 * t_val * (r_val ** 2)
+            - 0.000003582 * (t_val ** 2) * (r_val ** 2)
+        )
         return round(hi, 1)
     return round(temp_c, 1)
-
 
 def calculate_snow_accumulation_cm(temps, precips, hours=24, soil_temps=None):
     total_snow_cm = 0.0
@@ -2139,8 +2145,7 @@ if mode == "AI Rota Asistanı":
             fill=True,
             fill_color=pin_color,
             fill_opacity=0.9,
-            popup=f"<b>{seg['eta_time']} ({seg['km']} km) • {seg['place']}</b><br>Rakım: {seg['elev']} m ({seg['terrain']})<br>Sıcaklık: {seg['temp']}°C | Hamle: {seg['gust']} km/s<br>Durum: {', '.join(seg['risks'])}",
-        ).add_to(m)
+            popup=f"<b>{seg['eta_time']} ({seg['km']} km) • {seg['place']}</b><br>Rakım: {f\"{seg['elev']} m\" if seg['elev'] is not None else 'Veri yok'} ({seg['terrain']})<br>Sıcaklık: {seg['temp']}°C | Hamle: {seg['gust']} km/s<br>Durum: {', '.join(seg['risks'])}",
 
     map_out = st_folium(m, height=400, use_container_width=True)
     if map_out and map_out.get("last_clicked"):
@@ -2238,7 +2243,7 @@ if mode == "AI Rota Asistanı":
                 f"""
                 <div style="background: rgba(30, 41, 59, 0.7); border: 1px solid {c_border}; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 0.82rem;">
                     <div style="color: #94a3b8; font-weight: 600;">🕒 {s['eta_time']} (+{s['eta_min']} dk) • {s['km']} km</div>
-                    <div style="font-size: 0.92rem; font-weight: 700; color: #f8fafc; margin: 2px 0;">📍 {s['place']} ({s['elev']} m)</div>
+                    <div style="font-size: 0.92rem; font-weight: 700; color: #f8fafc; margin: 2px 0;">📍 {s['place']} ({f"{s['elev']} m" if s['elev'] is not None else "Rakım yok"})</div>
                     <div style="color: #cbd5e1;">🌡️ <strong>{s['temp']}°C</strong> • 💨 {int(s['gust'])} km/s • 💧 {s['precip']} mm</div>
                     <div style="margin-top: 4px; color: #e2e8f0;">{' • '.join(s['risks'])}</div>
                 </div>
@@ -2290,7 +2295,7 @@ else:
         topo = analyze_micro_topography(dist_lat, dist_lon)
         dist_elev = topo["elev"]
         dist_tag = f"gps_{topo['terrain_type']}"
-        dist_profile = topo["terrain_label"]
+        dist_profile = f"{topo['place_title']} • {topo['terrain_label']}" if topo["place_title"] != "GPS Konumu" else topo["terrain_label"]
         active_location_name = topo["place_title"]
     else:
         dist_info = MALATYA_DISTRICTS[st.session_state.selected_district]
@@ -2308,7 +2313,7 @@ else:
         st.markdown(
             f"""
             <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px; padding: 8px 12px; margin-top: 22px; font-size: 0.80rem; color: #e2e8f0;">
-                ⛰️ <strong>Rakım:</strong> {dist_elev} m • 🧭 {dist_lat:.3f}°K, {dist_lon:.3f}°D<br>
+                ⛰️ <strong>Rakım:</strong> {f"{dist_elev} m" if dist_elev is not None else "Alınamadı"} • 🧭 {dist_lat:.3f}°K, {dist_lon:.3f}°D<br>
                 <span style="color: #90caf9;">{dist_profile}</span>
             </div>
             """,
@@ -2374,7 +2379,7 @@ else:
             <div style="padding-top: 2px;">
                 <h2 style="margin: 0; font-size: 1.55rem; color: #f8fafc;">⚡ MetaCast • {active_location_name}</h2>
                 <div style="font-size: 0.84rem; color: #94a3b8; margin-top: 2px;">
-                    {active_location_name} ({dist_elev} m • {dist_profile}) Fizik Kısıtlı Karar-Destek Sistemi • <span style="color:#38bdf8;">Güncelleme: {last_update}</span>
+                    {active_location_name} ({f"{dist_elev} m" if dist_elev is not None else "Rakım yok"} • {dist_profile}) Fizik Kısıtlı Karar-Destek Sistemi • <span style="color:#38bdf8;">Güncelleme: {last_update}</span>
                 </div>
             </div>
             """,
@@ -2439,7 +2444,7 @@ else:
             df["dew_point_2m_ecmwf_ifs"] = -2.4
             df["wet_bulb_temperature_2m_ecmwf_ifs"] = -2.0
             df["temperature_850hPa_ecmwf_ifs"] = -7.5
-            df["freezing_level_height_ecmwf_ifs"] = max(400.0, float(dist_elev) - 250.0)
+            df["freezing_level_height_ecmwf_ifs"] = max(400.0, float(dist_elev if dist_elev is not None else 950.0) - 250.0)
             df["soil_temperature_0cm_ecmwf_ifs"] = -0.8
             df["precipitation_ecmwf_ifs"] = 2.8
             df["cloud_cover_ecmwf_ifs"] = 95.0
@@ -2571,7 +2576,7 @@ else:
         elif is_convective_hail:
             precip_types.append("⚡ Dolu / Süper Hücre")
             precip_colors.append("#e91e63")
-        elif (wb_val <= 0.5) or (t850_val <= -5.0 and frz_val <= (dist_elev + 250)):
+        elif (wb_val <= 0.5) or (dist_elev is not None and t850_val <= -5.0 and frz_val <= (dist_elev + 250)):
             if soil_val <= 0.5:
                 precip_types.append("❄️ Kar (Örtü Yapıcı)")
             else:
@@ -2682,7 +2687,7 @@ else:
             delta=f"Hamle: {card1_gust} km/s",
             delta_color="off",
         )
-        st.caption(f"Rakım: **{dist_elev} m** | Hissedilen: **{card1_feels}°C**")
+        st.caption(f"Rakım: **{f'{dist_elev} m' if dist_elev is not None else 'Veri yok'}** | Hissedilen: **{card1_feels}°C**")
     
     with cmd_c2:
         if dist_tag == "merkez":
@@ -3745,7 +3750,7 @@ else:
             if sel_precip > 0.05:
                 if is_sel_hail:
                     hazards_summary.append(f"⚡ <strong>Konvektif Dolu / Oraj:</strong> CAPE {sel_cape:.0f} J/kg, LI {sel_li:.1f}, 500 hPa {sel_t500:.1f}°C.")
-                elif sel_wb <= 0.5 or (sel_t850 <= -5.0 and sel_frz <= (dist_elev + 250)):
+                elif sel_wb <= 0.5 or (dist_elev is not None and sel_t850 <= -5.0 and sel_frz <= (dist_elev + 250)):
                     zemin_notu = f"Zemin {sel_soil:.1f}°C (Örtü tutar)" if sel_soil <= 0.5 else f"Zemin {sel_soil:.1f}°C (İlk aşamada ıslak)"
                     hazards_summary.append(f"❄️ <strong>Kar Yağışı ({sel_precip:.1f} mm/sa):</strong> Yaş termometre {sel_wb:.1f}°C, 850 hPa {sel_t850:.1f}°C • {zemin_notu}.")
                 elif sel_wb <= 1.8 and sel_t850 <= -3.0:
