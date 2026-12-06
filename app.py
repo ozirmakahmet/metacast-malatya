@@ -1846,11 +1846,12 @@ if mode == "Model Kıyaslama Arenası":
 
         if is_past:
             verified_rounds += 1
-            tot_obs_pr += act_pr
-            tot_mc_pr += mc_pr
-            tot_ec_pr += e_pr
-            tot_gfs_pr += g_pr
-            tot_icon_pr += i_pr
+            if act_pr is not None:
+                tot_obs_pr += act_pr
+                tot_mc_pr += mc_pr
+                tot_ec_pr += e_pr
+                tot_gfs_pr += g_pr
+                tot_icon_pr += i_pr
 
             if "Rüzg" in selected_param:
                 c_unit = "km/s"
@@ -1866,12 +1867,16 @@ if mode == "Model Kıyaslama Arenası":
                 c_ref, c_mc, c_ec, c_gfs, c_icon = act_p, mc_p, e_p, g_p, i_p
             else:
                 c_unit = "Puan"
-                sc_mc = round(max(0, 100 - (abs(mc_g - act_g) * 1.0 + abs(mc_t - act_t) * 3.0 + abs(mc_pr - act_pr) * 6.0 + abs(mc_p - act_p) * 0.8)), 1)
-                sc_ec = round(max(0, 100 - (abs(e_g - act_g) * 1.0 + abs(e_t - act_t) * 3.0 + abs(e_pr - act_pr) * 6.0 + abs(e_p - act_p) * 0.8)), 1)
-                sc_gfs = round(max(0, 100 - (abs(g_g - act_g) * 1.0 + abs(g_t - act_t) * 3.0 + abs(g_pr - act_pr) * 6.0 + abs(g_p - act_p) * 0.8)), 1)
-                sc_icon = round(max(0, 100 - (abs(i_g - act_g) * 1.0 + abs(i_t - act_t) * 3.0 + abs(i_pr - act_pr) * 6.0 + abs(i_p - act_p) * 0.8)), 1)
-                c_ref, c_mc, c_ec, c_gfs, c_icon = 100.0, sc_mc, sc_ec, sc_gfs, sc_icon
-
+                p_ref = act_p if act_p is not None else mc_p
+                e_mc = abs(mc_g - act_g) + abs(mc_t - act_t) * 3.0 + abs(mc_p - p_ref) * 0.8
+                e_ec = abs(e_g - act_g) + abs(e_t - act_t) * 3.0 + abs(e_p - p_ref) * 0.8
+                e_gf = abs(g_g - act_g) + abs(g_t - act_t) * 3.0 + abs(g_p - p_ref) * 0.8
+                e_ic = abs(i_g - act_g) + abs(i_t - act_t) * 3.0 + abs(i_p - p_ref) * 0.8
+                c_ref = 100.0
+                c_mc = round(max(0.0, 100.0 - e_mc), 1)
+                c_ec = round(max(0.0, 100.0 - e_ec), 1)
+                c_gfs = round(max(0.0, 100.0 - e_gf), 1)
+                c_icon = round(max(0.0, 100.0 - e_ic), 1)
             if "Bileşik" in selected_param:
                 diffs_row = {"MetaCast": round(100 - c_mc, 1), "ECMWF": round(100 - c_ec, 1), "GFS": round(100 - c_gfs, 1), "ICON": round(100 - c_icon, 1)}
             else:
