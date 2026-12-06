@@ -1811,7 +1811,7 @@ if mode == "Model Kıyaslama Arenası":
                 "gust": float(log_r["obs_gust"]) if pd.notna(log_r.get("obs_gust")) else None,
                 "temp": float(log_r["obs_temp"]) if pd.notna(log_r.get("obs_temp")) else None,
             }
-
+ltat_24h_hist = fetch_ltat_24h_metar_history()
     verified_rounds = 0
     tot_obs_pr, tot_mc_pr, tot_ec_pr, tot_gfs_pr, tot_icon_pr = 0.0, 0.0, 0.0, 0.0, 0.0
 
@@ -1854,21 +1854,30 @@ if mode == "Model Kıyaslama Arenası":
         dt_hour_str = dt_val.strftime("%Y-%m-%d %H")
         now_hour_str = now_real_dt.strftime("%Y-%m-%d %H")
 
+        h_key_24 = f"{dt_hour_str}:00"
         if dt_hour_str == now_hour_str and metar["status"] != "offline":
             act_g = obs_g_ref
             act_t = obs_t_ref
             act_pr = obs_precip_now
             act_p = obs_pres_station
+        elif h_key_24 in ltat_24h_hist:
+            h_obs = ltat_24h_hist[h_key_24]
+            raw_g, raw_t = h_obs["gust"], h_obs["temp"]
+            if is_merkez_arena and (raw_g is not None or raw_t is not None):
+                tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_t, raw_g, 0.0, w_dir, c_cov, dt_val.hour)
+                act_g, act_t = tr_g, tr_t
+            else:
+                act_g, act_t = raw_g, raw_t
+            act_pr = h_obs["precip"]
+            act_p = h_obs["pres"]
         elif dt_hour_str in past_logs_dict:
             raw_log_g = past_logs_dict[dt_hour_str]["gust"]
             raw_log_t = past_logs_dict[dt_hour_str]["temp"]
             if is_merkez_arena and (raw_log_g is not None or raw_log_t is not None):
                 tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_log_t, raw_log_g, 0.0, w_dir, c_cov, dt_val.hour)
-                act_g = tr_g
-                act_t = tr_t
+                act_g, act_t = tr_g, tr_t
             else:
-                act_g = raw_log_g
-                act_t = raw_log_t
+                act_g, act_t = raw_log_g, raw_log_t
             act_pr = None
             act_p = None
         else:
