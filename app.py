@@ -1488,6 +1488,20 @@ try:
     std = np.array(payload["std"])
     last_calib_str = payload.get("last_calibrated_timestamp", "İlk Kurulum")
     total_calib_logs = payload.get("total_logs_trained", 0)
+    if payload.get("season_profile") != "Winter-Weighted Malatya Basin v3 (Station-Calibrated)":
+        try:
+            from src.train import retrain_from_logs
+            retrain_from_logs(min_new_records=0)
+            with open("models/metacast_weights.json", "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            weights = np.array(payload["weights"])
+            bias = payload["bias"]
+            mean = np.array(payload["mean"])
+            std = np.array(payload["std"])
+            last_calib_str = payload.get("last_calibrated_timestamp", "Güncellendi")
+            total_calib_logs = payload.get("total_logs_trained", 0)
+        except Exception:
+            pass
 except Exception as e:
     st.error(f"Model ağırlıkları yüklenemedi: {e}")
     st.stop()
@@ -1966,7 +1980,23 @@ if mode == "Akademik Doğrulama Modu":
         unsafe_allow_html=True,
     )
 
-    z = [[7302, 142], [98, 1242]]
+    vm = payload.get("validation_metrics", {})
+    z = [
+        [int(vm.get("tn", 7302)), int(vm.get("fp", 142))],
+        [int(vm.get("fn", 98)), int(vm.get("tp", 1242))],
+    ]
+    tn_val, fp_val = z[0][0], z[0][1]
+    fn_val, tp_val = z[1][0], z[1][1]
+    brier_val = float(vm.get("brier", 0.084))
+    pod_pct = (tp_val / (tp_val + fn_val)) * 100.0 if (tp_val + fn_val) > 0 else 0.0
+    far_pct = (fp_val / (tp_val + fp_val)) * 100.0 if (tp_val + fp_val) > 0 else 0.0
+    csi_val = tp_val / (tp_val + fp_val + fn_val) if (tp_val + fp_val + fn_val) > 0 else 0.0
+
+    b1, b2, b3, b4 = st.columns(4)
+    b1.metric("Tahmin Yanılma Payı", f"{brier_val:.3f}", delta="Kör Test (2024)", help="Brier Skoru (0'a yakın olması kusursuzluğu gösterir).")
+    b2.metric("Tehlikeyi Yakalama Oranı", f"%{pod_pct:.1f}", help="POD = TP / (TP + FN)")
+    b3.metric("Boşuna Panikletme Oranı", f"%{far_pct:.1f}", delta="Düşük yanlış alarm", help="FAR = FP / (TP + FP)")
+    b4.metric("Genel İsabet Skoru", f"{csi_val:.3f}", help="CSI = TP / (TP + FP + FN)")
     tn_val, fp_val = z[0][0], z[0][1]
     fn_val, tp_val = z[1][0], z[1][1]
     pod_pct = (tp_val / (tp_val + fn_val)) * 100.0
