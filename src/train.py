@@ -64,17 +64,16 @@ def build_features_and_labels(df):
     dew_pt = df["dew_point_2m"].astype(float).values
     precip = df["precipitation"].astype(float).values
     snowfall = df["snowfall"].astype(float).values
-    cloud = df["cloud_cover"].astype(float).values
 
     pressure_diff = df["surface_pressure"].astype(float).diff(periods=3).fillna(0.0).values
     mountain_blockage = calculate_gaussian_blockage(w_dir)
     gust_factor = np.clip(w_gust / (w_speed + 1e-5), 1.0, 5.0)
 
-    # Kış yağış & kar fazı tespiti (Sıcaklık + Çiy noktası + Gerçek kar verisi)
+    # Kış yağış & kar fazı tespiti
     wet_bulb_est = temp - ((temp - dew_pt) * 0.35)
     is_snow_phase = ((snowfall > 0.05) | ((precip > 0.1) & (wet_bulb_est <= 1.2))).astype(float)
 
-    # Konvektif dolu / şiddetli sağanak potansiyeli
+    # Konvektif şiddetli sağanak / dolu potansiyeli (arşiv verisiyle uyumlu proxy)
     hail_potential = ((precip >= 3.5) & (w_gust >= 40.0) & (temp >= 18.0)).astype(float)
 
     X = np.column_stack([
@@ -86,20 +85,95 @@ def build_features_and_labels(df):
         hail_potential,
     ])
 
-    # Malatya havzası kritik kış + yaz afet etiketleri (Ground Truth)
-    is_night = (df["time"].dt.hour >= 21) | (df["time"].dt.hour <= 7)
-    winter_frost = is_night & (temp <= 1.0) & (cloud <= 35.0)
-    heavy_snow_or_ice = (snowfall >= 0.4) | ((precip >= 0.8) & (temp <= 1.5))
-    winter_rain_storm = (precip >= 2.5) & (w_gust >= 35.0)
+    # X girdilerinin fiziksel olarak açıklayabildiği dinamik ve faz tehlikeleri
+    heavy_snow_or_ice = (snowfall >= 0.4) | ((precip >= 0.8) & (wet_bulb_est <= 1.2))
+    convective_rain_storm = (precip >= 2.5) & (w_gust >= 35.0)
     unblocked_windstorm = (w_gust >= 48.0) & (mountain_blockage < 0.65)
 
-    y = (winter_frost | heavy_snow_or_ice | winter_rain_storm | unblocked_windstorm).astype(float).values
+    y = (heavy_snow_or_ice | convective_rain_storm | unblocked_windstorm).astype(float).values
 
-    # Kış aylarına (Kasım, Aralık, Ocak, Şubat, Mart) 3.5x eğitim ağırlığı
+    # Kış aylarına (Kasım, Aralık, Ocak, Şubat, Mart) 3.0x eğitim ağırlığı
     months = df["time"].dt.month.values
-    sample_weights = np.where(np.isin(months, [11, 12, 1, 2, 3]), 3.5, 1.0)
+    sample_weights = np.where(np.isin(months, [11, 12, 1, 2, 3]), 3.0, 1.0)
 
     return X, y, sample_weights
+
+
+def build_live_log_samples(df_logs, df_hist):
+    """Gerçek LTAT istasyon gözlemlerini (obs_gust, obs_temp) eğitim matrisine dönüştürür."""
+    if df_logs.empty or df_hist.empty:
+        return np.empty((0, 6)), np.empty((0,)), np.empty((0,))
+
+    df_logs = df_logs.copy()
+    df_logs["hour_key"] = pd.to_datetime(df_logs["timestamp"], errors="coerce").dt.floor("h")
+    df_logs = df_logs.dropna(subset=["hour_key", "obs_gust"])
+
+    hist_lookup = df_hist.set_index("time")
+    X_live, y_live, w_live = [], [], []
+
+    for _, row in df_logs.iterrows():
+        h_key = row["hour_key"]
+        if h_key not in hist_lookup.index:
+            continue
+        h_row = hist_lookup.loc[h_key]
+        if isinstance(h_row, pd.DataFrame):
+            h_row = h_row.iloc[0]
+
+        obs_g = float(row["obs_gust"])
+        obs_t = float(row["obs_temp"]) if pd.notna(row.get("obs_temp")) else float(h_row["temperature_2m"])
+        w_spd = float(h_row["wind_speed_10m"])
+        w_dir = float(h_row["wind_direction_10m"])
+        precip = float(h_row["precipitation"])
+        snow = float(h_row["snowfall"])
+
+        idx_pos = hist_lookup.index.get_loc(h_key)
+        if isinstance(idx_pos, slice):
+            idx_pos = idx_pos.start
+        p_diff = float(h_row["surface_pressure"] - hist_lookup.iloc[max(0, idx_pos - 3)]["surface_pressure"])
+
+        m_blk = float(calculate_gaussian_blockage(w_dir))
+        g_fac = float(np.clip(obs_g / (w_spd + 1e-5), 1.0, 5.0))
+        is_snow = 1.0 if (snow > 0.05 or (precip > 0.1 and obs_t <= 1.2)) else 0.0
+        is_hail = 1.0 if (precip >= 3.5 and obs_g >= 40.0 and obs_t >= 18.0) else 0.0
+
+        # Gerçek istasyon ölçümüne dayalı etiket (Ground Truth)
+        y_true = 1.0 if ((obs_g >= 48.0 and m_blk < 0.65) or is_snow == 1.0 or (precip >= 2.5 and obs_g >= 35.0)) else 0.0
+
+        X_live.append([w_spd, p_diff, m_blk, g_fac, is_snow, is_hail])
+        y_live.append(y_true)
+        w_live.append(6.0)  # Gerçek istasyon gözlemine 2x ek güven ağırlığı
+
+    if not X_live:
+        return np.empty((0, 6)), np.empty((0,)), np.empty((0,))
+    return np.array(X_live, dtype=float), np.array(y_live, dtype=float), np.array(w_live, dtype=float)
+
+
+def evaluate_out_of_sample(X_val, y_val, weights, bias, mean, std):
+    """Kör test seti üzerinde gerçek Brier, POD, FAR ve CSI skorlarını hesaplar."""
+    if len(y_val) == 0:
+        return {}
+    X_norm = (X_val - mean) / std
+    probs = sigmoid(np.dot(X_norm, weights) + bias)
+    preds = (probs >= 0.5).astype(int)
+    y_true = y_val.astype(int)
+
+    tp = int(np.sum((preds == 1) & (y_true == 1)))
+    fp = int(np.sum((preds == 1) & (y_true == 0)))
+    fn = int(np.sum((preds == 0) & (y_true == 1)))
+    tn = int(np.sum((preds == 0) & (y_true == 0)))
+
+    brier = float(np.mean((probs - y_true) ** 2))
+    pod = (tp / (tp + fn) * 100.0) if (tp + fn) > 0 else 0.0
+    far = (fp / (tp + fp) * 100.0) if (tp + fp) > 0 else 0.0
+    csi = (tp / (tp + fp + fn)) if (tp + fp + fn) > 0 else 0.0
+
+    return {
+        "tn": tn, "fp": fp, "fn": fn, "tp": tp,
+        "brier": round(brier, 4),
+        "pod": round(pod, 1),
+        "far": round(far, 1),
+        "csi": round(csi, 3),
+    }
 
 
 def train_weighted_logistic_regression(X, y, sample_weights, lr=0.08, epochs=1800, l2_reg=0.01):
@@ -113,7 +187,7 @@ def train_weighted_logistic_regression(X, y, sample_weights, lr=0.08, epochs=180
 
     weight_norm_factor = sample_weights / sample_weights.mean()
 
-    for epoch in range(epochs):
+    for _ in range(epochs):
         z = np.dot(X_norm, weights) + bias
         preds = sigmoid(z)
         errors = (preds - y) * weight_norm_factor
@@ -127,7 +201,7 @@ def train_weighted_logistic_regression(X, y, sample_weights, lr=0.08, epochs=180
     return weights, float(bias), mean, std
 
 
-def save_weights(weights, bias, mean, std, total_records):
+def save_weights(weights, bias, mean, std, total_records, live_records=0, val_metrics=None):
     os.makedirs("models", exist_ok=True)
     payload = {
         "weights": np.round(weights, 6).tolist(),
@@ -136,7 +210,9 @@ def save_weights(weights, bias, mean, std, total_records):
         "std": np.round(std, 6).tolist(),
         "last_calibrated_timestamp": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M"),
         "total_logs_trained": int(total_records),
-        "season_profile": "Winter-Weighted Malatya Basin v2",
+        "live_station_records": int(live_records),
+        "validation_metrics": val_metrics or {},
+        "season_profile": "Winter-Weighted Malatya Basin v3 (Station-Calibrated)",
     }
     with open(WEIGHTS_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, ensure_ascii=False)
@@ -144,9 +220,16 @@ def save_weights(weights, bias, mean, std, total_records):
 
 
 def retrain_from_logs(min_new_records=50):
-    """app.py tarafından canlı SQLite doğrulama kayıtları biriktikçe çağrılır."""
+    """Arşiv + canlı SQLite LTAT istasyon kayıtlarını birleştirerek modeli yeniden eğitir."""
     df_hist = fetch_historical_malatya_data(start_date="2020-01-01")
-    X, y, sample_weights = build_features_and_labels(df_hist)
+    X_hist, y_hist, w_hist = build_features_and_labels(df_hist)
+
+    # 2024 yılını kör test (out-of-sample) doğrulaması için ayır
+    val_mask = (df_hist["time"].dt.year == 2024).values
+    train_mask = ~val_mask
+
+    X_train, y_train, w_train = X_hist[train_mask], y_hist[train_mask], w_hist[train_mask]
+    X_val, y_val = X_hist[val_mask], y_hist[val_mask]
 
     extra_logs = 0
     if os.path.exists(DB_PATH):
@@ -156,14 +239,28 @@ def retrain_from_logs(min_new_records=50):
                 "SELECT * FROM validation_logs WHERE obs_gust IS NOT NULL", conn
             )
             conn.close()
-            extra_logs = len(df_logs)
+            X_live, y_live, w_live = build_live_log_samples(df_logs, df_hist)
+            extra_logs = len(X_live)
+            if extra_logs > 0:
+                X_train = np.vstack([X_train, X_live])
+                y_train = np.concatenate([y_train, y_live])
+                w_train = np.concatenate([w_train, w_live])
         except Exception:
             extra_logs = 0
 
-    weights, bias, mean, std = train_weighted_logistic_regression(X, y, sample_weights)
-    save_weights(weights, bias, mean, std, total_records=len(df_hist) + extra_logs)
+    weights, bias, mean, std = train_weighted_logistic_regression(X_train, y_train, w_train)
+    val_metrics = evaluate_out_of_sample(X_val, y_val, weights, bias, mean, std)
+    save_weights(
+        weights,
+        bias,
+        mean,
+        std,
+        total_records=len(X_train),
+        live_records=extra_logs,
+        val_metrics=val_metrics,
+    )
 
 
 if __name__ == "__main__":
     retrain_from_logs(min_new_records=0)
-    print("[MetaCast Train] Kış sezonu kalibrasyonu başarıyla tamamlandı.")
+    print("[MetaCast Train] İstasyon kalibrasyonlu eğitim tamamlandı.")
