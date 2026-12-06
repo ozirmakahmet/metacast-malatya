@@ -840,7 +840,7 @@ def save_and_query_learning_memory(
         WHERE (ABS(wind_dir - ?) <= 35 OR ABS(wind_dir - ?) >= 325)
           AND ABS(humidity - ?) <= 15
           AND ABS(elev - ?) <= 350
-          AND mechanism != 'none'
+          AND ABS(err_temp) >= 1.2
     """, (wind_dir, wind_dir, humidity, elev))
     rows = cur.fetchall()
     conn.close()
@@ -2724,7 +2724,7 @@ else:
         indep_hazards.append("Kritik meteorolojik anomali yok.")
 
     audit_hour_key = f"{datetime.now(TR_TZ).strftime('%Y-%m-%d %H')}_{dist_tag}"
-    if mode == "Canlı Operasyonel" and st.session_state.get("last_audit_log_key") != audit_hour_key:
+    if mode == "Canlı Operasyonel" and dist_tag in ("merkez", "battalgazi", "yesilyurt", "erhac") and st.session_state.get("last_audit_log_key") != audit_hour_key:
         log_validation_entry(mode, mod_gust_now, obs_gust, delta_wind, mod_temp_now, obs_temp, delta_temp, model_reliability_score, ", ".join(indep_hazards))
         st.session_state["last_audit_log_key"] = audit_hour_key
     
