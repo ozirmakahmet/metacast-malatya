@@ -1106,8 +1106,10 @@ def apply_merkez_local_physics(raw_temp, raw_precip, raw_gust, wind_dir, cloud_c
         adj_precip = 0.0
     else:
         dp_dep = max(0.0, adj_temp - eff_dew)
-        evap_factor = float(np.exp(-0.12 * dp_dep))
-        adj_precip = round(float(raw_precip * evap_factor), 1)
+        sublim_coeff = 0.04 if adj_temp <= 1.5 else 0.12
+        evap_factor = float(np.exp(-sublim_coeff * dp_dep))
+        calc_p = float(raw_precip * evap_factor)
+        adj_precip = 0.1 if (0.03 <= calc_p < 0.1) else round(calc_p, 1)
 
     return adj_temp, adj_precip, adj_gust
 
@@ -2453,13 +2455,34 @@ else:
 
     rv_helper = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon)) if mode == "Canlı Operasyonel" else {"status": "unknown"}
     _now_h_blend = datetime.now(TR_TZ).hour
+    _is_near_ltat = dist_tag in ("merkez", "battalgazi", "yesilyurt", "erhac", "akcadag", "yazihan")
+    _live_station_precip = (
+        mode == "Canlı Operasyonel"
+        and _is_near_ltat
+        and metar.get("status") == "online"
+        and (metar.get("is_snow") or metar.get("is_rain") or metar.get("is_hail"))
+    )
+
+    if _live_station_precip and _now_h_blend < len(api_hourly_temps):
+        if api_hourly_precips[_now_h_blend] < 0.1:
+            api_hourly_precips[_now_h_blend] = 0.1
+        api_hourly_pops[_now_h_blend] = max(api_hourly_pops[_now_h_blend], 85)
+        if metar.get("is_snow"):
+            api_hourly_codes[_now_h_blend] = 71
+        elif metar.get("is_rain"):
+            api_hourly_codes[_now_h_blend] = 61
+
     for _step_r, _w_r in ((0, 1.0), (1, 0.5)):
         _idx_r = _now_h_blend + _step_r
         if _idx_r < len(api_hourly_pops):
-            if rv_helper.get("status") == "echo_detected" and float(rv_helper.get("max_dbz", 0.0)) >= 20.0:
-                boost = int(round((15 if float(rv_helper.get("max_dbz", 0.0)) < 35.0 else 22) * _w_r))
+            if rv_helper.get("status") == "echo_detected" and float(rv_helper.get("max_dbz", 0.0)) >= 15.0:
+                boost = int(round((20 if float(rv_helper.get("max_dbz", 0.0)) < 35.0 else 30) * _w_r))
                 api_hourly_pops[_idx_r] = min(95, api_hourly_pops[_idx_r] + boost)
-            elif rv_helper.get("status") == "no_echo" and api_hourly_pops[_idx_r] > 20:
+                if _step_r == 0 and api_hourly_precips[_idx_r] < 0.1:
+                    api_hourly_precips[_idx_r] = 0.1
+                    if api_hourly_temps[_idx_r] <= 1.2:
+                        api_hourly_codes[_idx_r] = 71
+            elif rv_helper.get("status") == "no_echo" and not _live_station_precip and api_hourly_pops[_idx_r] > 20:
                 api_hourly_pops[_idx_r] = int(round(api_hourly_pops[_idx_r] * (1.0 - 0.20 * _w_r)))
     
     # Üst Başlık ve Gün Seçici
@@ -2602,6 +2625,9 @@ else:
     
     temp = pd.Series(adj_temps_day, index=df.index, dtype=float)
     precip = pd.Series(adj_precips_day, index=df.index, dtype=float)
+    if st.session_state.current_date == today_date and _now_h_blend < len(precip) and _now_h_blend < len(api_hourly_precips):
+        if api_hourly_precips[_now_h_blend] > float(precip.iloc[_now_h_blend]):
+            precip.iloc[_now_h_blend] = float(api_hourly_precips[_now_h_blend])
     if mode != "Canlı Operasyonel":
         _sim_dates_7d = [(datetime.now(TR_TZ) + timedelta(days=i)).date() for i in range(7)]
         if st.session_state.current_date in _sim_dates_7d:
@@ -3143,7 +3169,7 @@ else:
         def get_accurate_weather_display(wmo_code, cloud, precip_val, temp_val, cape_val, is_day):
             if wmo_code in [95, 96, 99] or cape_val >= 900:
                 return "⛈️", "Gök Gürültülü Oraj"
-            elif wmo_code in [71, 73, 75, 77, 85, 86] or (precip_val > 0.1 and temp_val <= 1.0):
+            elif wmo_code in [71, 73, 75, 77, 85, 86] or (precip_val >= 0.05 and temp_val <= 1.2):
                 return "❄️", "Kar Yağışlı"
             elif wmo_code in [65, 82]:
                 return "🌧️", "Kuvvetli Sağanak"
