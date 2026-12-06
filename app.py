@@ -1381,9 +1381,7 @@ def fetch_live_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ, location_tag="merkez"):
 
     return pd.DataFrame(), "Veri Alınamadı (Ağ/Önbellek Yok)"
 
-@st.cache_data(ttl=1200)
-def get_malatya_full_7day_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ):
-    @st.cache_data(ttl=900)
+@st.cache_data(ttl=900)
 def fetch_basin_stations_hourly():
     """5 havza noktasının gerçek saatlik sıcaklık ve rüzgâr hamlesi verilerini tek istekte çeker."""
     pts = [
@@ -1416,6 +1414,10 @@ def fetch_basin_stations_hourly():
     except Exception:
         pass
     return out
+
+
+@st.cache_data(ttl=1200)
+def get_malatya_full_7day_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ):
     url = (
         f"https://api.open-meteo.com/v1/forecast?"
         f"latitude={lat}&longitude={lon}&"
@@ -1431,7 +1433,6 @@ def fetch_basin_stations_hourly():
     except Exception:
         pass
     return {}, {}
-
 
 # ==============================================================================
 # 🎛️ SADELEŞTİRİLMİŞ SOL MENÜ (SIDEBAR)
