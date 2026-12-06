@@ -179,8 +179,10 @@ def evaluate_out_of_sample(X_val, y_val, weights, bias, mean, std):
 def train_weighted_logistic_regression(X, y, sample_weights, lr=0.08, epochs=1800, l2_reg=0.01):
     mean = X.mean(axis=0)
     std = X.std(axis=0) + 1e-8
+    # İkili (0/1) göstergelerde nadir olay patlamasını önlemek için ölçeklemeyi devre dışı bırak
+    mean[4:] = 0.0
+    std[4:] = 1.0
     X_norm = (X - mean) / std
-
     n_samples, n_features = X_norm.shape
     weights = np.zeros(n_features, dtype=float)
     bias = 0.0
