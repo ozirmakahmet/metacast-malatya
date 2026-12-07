@@ -1640,7 +1640,13 @@ if mode == "Model Kıyaslama Arenası":
 
     selected_param = st.radio(
         "Kıyaslanacak Meteorolojik Durum:",
-        ["💨 Rüzgâr Hamlesi (km/s)", "🌡️ Hava Sıcaklığı (°C)", "🌧️ Yağış Miktarı (mm)", "⏱️ Yüzey Basıncı (hPa)", "🏆 Bileşik Genel Başarı (Tüm Parametreler)"],
+        [
+            "💨 Rüzgâr Hamlesi (km/s)",
+            "🌡️ Hava Sıcaklığı (°C)",
+            "🌧️ Yağış Miktarı (mm)",
+            "⏱️ Yüzey Basıncı (hPa)",
+            "🏆 Bileşik Genel Başarı (şimdilik devre dışı)",
+        ],
         horizontal=True,
     )
 
@@ -1719,43 +1725,60 @@ if mode == "Model Kıyaslama Arenası":
         ref_val = obs_pres_station
         v_mc, v_ec, v_gfs, v_icon = mc_pres_now, ec_pres_now, gfs_pres_now, icon_pres_now
     else:
+        # Bileşik puan bu sürümde bilimsel olarak doğrulanmadığı için hesaplanmaz.
         param_unit = "Puan"
-        if obs_g_ref is not None and obs_t_ref is not None and obs_pres_station is not None:
-            err_mc_total = (abs(mc_g_now - obs_g_ref) * 1.0) + (abs(mc_t_now - obs_t_ref) * 3.0) + (abs(mc_pres_now - obs_pres_station) * 0.8)
-            err_ec_total = (abs(ec_g_now - obs_g_ref) * 1.0) + (abs(ec_t_now - obs_t_ref) * 3.0) + (abs(ec_pres_now - obs_pres_station) * 0.8)
-            err_gfs_total = (abs(gfs_g_now - obs_g_ref) * 1.0) + (abs(gfs_t_now - obs_t_ref) * 3.0) + (abs(gfs_pres_now - obs_pres_station) * 0.8)
-            err_icon_total = (abs(icon_g_now - obs_g_ref) * 1.0) + (abs(icon_t_now - obs_t_ref) * 3.0) + (abs(icon_pres_now - obs_pres_station) * 0.8)
-            v_mc = round(max(0, 100 - err_mc_total), 1)
-            v_ec = round(max(0, 100 - err_ec_total), 1)
-            v_gfs = round(max(0, 100 - err_gfs_total), 1)
-            v_icon = round(max(0, 100 - err_icon_total), 1)
-            ref_val = 100.0
-        else:
-            v_mc = v_ec = v_gfs = v_icon = ref_val = None
+        v_mc = v_ec = v_gfs = v_icon = ref_val = None
 
-    st.markdown("##### ⚡ Şu Anki Saat İtibarıyla Maç Durumu")
+    st.markdown("##### ⚡ Anlık Model / Gözlem Görünümü")
     m1, m2, m3, m4, m5 = st.columns(5)
 
-    if "Bileşik" in selected_param:
-        m1.metric(f"🚩 {ref_label}", "100 Puan", delta="Kusursuz Hedef")
-        m2.metric("MetaCast", f"{v_mc} Puan", delta=f"{v_mc - 100:+.1f}", delta_color="inverse")
-        m3.metric("ECMWF", f"{v_ec} Puan", delta=f"{v_ec - 100:+.1f}", delta_color="inverse")
-        m4.metric("GFS", f"{v_gfs} Puan", delta=f"{v_gfs - 100:+.1f}", delta_color="inverse")
-        m5.metric("ICON", f"{v_icon} Puan", delta=f"{v_icon - 100:+.1f}", delta_color="inverse")
-        winner_name = max({"MetaCast (Hibrit)": v_mc, "ECMWF (Avrupa)": v_ec, "GFS (ABD)": v_gfs, "ICON (Almanya)": v_icon}, key=lambda k: {"MetaCast (Hibrit)": v_mc, "ECMWF (Avrupa)": v_ec, "GFS (ABD)": v_gfs, "ICON (Almanya)": v_icon}[k])
-    else:
-        m1.metric(f"🚩 {ref_label}", f"{ref_val:.1f} {param_unit}", delta="Referans Ölçüm")
-        m2.metric("MetaCast", f"{v_mc:.1f} {param_unit}", delta=f"Fark: {v_mc - ref_val:+.1f}", delta_color="inverse")
-        m3.metric("ECMWF", f"{v_ec:.1f} {param_unit}", delta=f"Fark: {v_ec - ref_val:+.1f}", delta_color="inverse")
-        m4.metric("GFS", f"{v_gfs:.1f} {param_unit}", delta=f"Fark: {v_gfs - ref_val:+.1f}", delta_color="inverse")
-        m5.metric("ICON", f"{v_icon:.1f} {param_unit}", delta=f"Fark: {v_icon - ref_val:+.1f}", delta_color="inverse")
-        diffs_now = {"MetaCast (Hibrit)": abs(v_mc - ref_val), "ECMWF (Avrupa)": abs(v_ec - ref_val), "GFS (ABD)": abs(v_gfs - ref_val), "ICON (Almanya)": abs(v_icon - ref_val)}
-        winner_name = min(diffs_now, key=diffs_now.get)
+    def _arena_number(value):
+        """Yalnızca sonlu sayısal değerleri döndürür; eksik veriyi sayı gibi biçimlendirmez."""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
 
-    if "MetaCast" in winner_name:
-        st.success(f"🏆 **ŞU ANKİ LİDER: MetaCast!** Bu parametrede {ref_label} referansına en isabetli tahmini MetaCast üretti.")
+    def _arena_text(value, unit):
+        number = _arena_number(value)
+        return f"{number:.1f} {unit}" if number is not None else "Veri yok"
+
+    if "Bileşik" in selected_param:
+        st.info(
+            "Bileşik başarı puanı şimdilik devre dışı. Parametreleri birleştiren ağırlıklar "
+            "bağımsız gözlem verisiyle bilimsel olarak doğrulanmadan puan veya sıralama üretmeyeceğiz."
+        )
+        st.caption("Rüzgâr, sıcaklık, yağış veya basınç seçeneklerinden birini seçerek mevcut değerleri görebilirsin.")
     else:
-        st.info(f"🏆 **ŞU ANKİ LİDER: {winner_name}!** Bu parametrede şu an referans değere en yakın tahmini {winner_name} verdi.")
+        ref_number = _arena_number(ref_val)
+        model_values = [v_mc, v_ec, v_gfs, v_icon]
+        model_labels = ["MetaCast", "ECMWF", "GFS", "ICON"]
+        model_columns = [m2, m3, m4, m5]
+
+        if ref_number is None:
+            m1.metric(f"🚩 {ref_label}", "Ölçüm yok", delta="Referans veri alınamadı")
+            for column, label, value in zip(model_columns, model_labels, model_values):
+                column.metric(label, _arena_text(value, param_unit), delta="Karşılaştırma yapılamıyor")
+            st.warning(
+                f"Seçilen değişken için {ref_label} noktasından kullanılabilir bir gözlem alınamadı. "
+                "Bu nedenle tahmin farkı ve model sıralaması hesaplanmadı. Eksik gözlem sıfır kabul edilmedi."
+            )
+        else:
+            m1.metric(f"🚩 {ref_label}", _arena_text(ref_number, param_unit), delta="Referans ölçüm")
+            for column, label, value in zip(model_columns, model_labels, model_values):
+                model_number = _arena_number(value)
+                delta_text = (
+                    f"Anlık fark: {model_number - ref_number:+.1f} {param_unit}"
+                    if model_number is not None
+                    else "Tahmin verisi yok"
+                )
+                column.metric(label, _arena_text(model_number, param_unit), delta=delta_text, delta_color="inverse")
+
+            st.caption(
+                "Gösterilen farklar yalnızca anlık değerleri yan yana sunar. Tahmin saati ile gözlem saati "
+                "tam eşleştirilip geçmiş dönemlerde doğrulanana kadar model başarısı veya liderliği olarak yorumlanmamalıdır."
+            )
 
     available_arena_dates = sorted(df_raw["time"].dt.date.unique())
     arena_date_map = {"Tüm 7 Günlük Dönem": None}
