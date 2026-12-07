@@ -1,0 +1,25 @@
+name: MGM Ham Gözlem Arşivi Testi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-mgm-archive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v7
+
+      - name: Python kur
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Gerekli bağımlılığı yükle
+        run: python -m pip install requests
+
+      - name: MGM verisini geçici test veritabanına yaz
+        run: python src/mgm_observation_collector.py --db-path data/mgm_observations_test.db
