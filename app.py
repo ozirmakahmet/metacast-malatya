@@ -2831,17 +2831,15 @@ else:
     mod_temp_now = float(temp.iloc[cur_idx])
     mod_pres_now = float(pressure_series.iloc[cur_idx])
     
-    if metar["status"] != "offline":
-        obs_pres_local = qnh_to_station_hpa(obs_pres, dist_elev)
-        delta_wind = mod_gust_now - (merkez_g_est if merkez_g_est is not None else obs_gust)
-        delta_temp = (mod_temp_now - merkez_t_est) if merkez_t_est is not None else 0.0
-        delta_pres = (mod_pres_now - obs_pres_local) if obs_pres_local is not None else 0.0
-        model_reliability_score = max(15.0, 100.0 - (min(50.0, abs(delta_wind) * 2.5) + min(30.0, abs(delta_temp) * 6.0) + min(20.0, abs(delta_pres) * 2.0)))
-        rel_badge = f"🟢 Uyum %{model_reliability_score:.0f}" if model_reliability_score >= 80 else (f"🟡 Uyum %{model_reliability_score:.0f}" if model_reliability_score >= 55 else f"🔴 Sapma %{model_reliability_score:.0f}")
-    else:
-        delta_wind, delta_temp, delta_pres = 0.0, 0.0, 0.0
-        model_reliability_score = 50.0
-        rel_badge = "⚪ Offline"
+    # Henüz zaman eşleştirmeli ve bağımsız doğrulama kurulmadığı için
+    # burada yüzde cinsinden bir model güvenilirliği üretilmez.
+    # Anlık istasyon ölçümü ile ekrandaki model değeri tek başına bilimsel
+    # başarı yüzdesi değildir.
+    rel_badge = (
+        "⚪ İstasyon çevrimdışı"
+        if metar.get("status") == "offline"
+        else "⚪ Bilimsel doğrulama bekleniyor"
+    )
 
     indep_hazards = []
     if obs_gust is not None and obs_gust >= 50.0:
@@ -2855,13 +2853,10 @@ else:
     if not indep_hazards:
         indep_hazards.append("Kritik meteorolojik anomali yok.")
 
-    audit_hour_key = f"{datetime.now(TR_TZ).strftime('%Y-%m-%d %H')}_{dist_tag}"
-    if mode == "Canlı Operasyonel" and dist_tag in ("merkez", "battalgazi", "yesilyurt", "erhac") and st.session_state.get("last_audit_log_key") != audit_hour_key:
-        logged_ref_t = obs_temp if dist_tag == "erhac" else merkez_t_est
-        logged_ref_g = obs_gust if dist_tag == "erhac" else (merkez_g_est if merkez_g_est is not None else obs_gust)
-        log_validation_entry(mode, mod_gust_now, logged_ref_g, delta_wind, mod_temp_now, logged_ref_t, delta_temp, model_reliability_score, ", ".join(indep_hazards))
-        st.session_state["last_audit_log_key"] = audit_hour_key
-    
+    # Bu ekrandaki anlık karşılaştırma, hedef saatle eşleştirilmiş
+    # doğrulama kaydı olarak veritabanına yazılmaz. Doğrulama kayıtları,
+    # zaman damgalı gözlem eşleştirmesi tamamlandıktan sonra ayrı modülde tutulacak.
+
     feels_like_now = calculate_feels_like(merkez_t_est, merkez_g_est or obs_gust, metar.get("rh_pct") or 50.0)
     rh_display = f"%{metar['rh_pct']}" if metar.get("rh_pct") is not None else "--"
     vis_str = f"{metar['visib_m']} m" if metar["visib_m"] and metar["visib_m"] < 9999 else ">10 km"
