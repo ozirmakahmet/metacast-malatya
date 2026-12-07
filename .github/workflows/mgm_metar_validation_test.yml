@@ -1,0 +1,25 @@
+name: MGM - METAR Okunur Karşılaştırma Testi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare-ltat-observations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v7
+
+      - name: Python kur
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Gerekli bağımlılığı yükle
+        run: python -m pip install requests
+
+      - name: MGM ve METAR gözlemlerini salt okunur karşılaştır
+        run: python src/mgm_metar_validation_probe.py --db-path data/metacast_logs.db
