@@ -1,0 +1,25 @@
+name: MGM Gözlem Kaynağı Testi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-mgm-feed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Gerekli bağımlılığı yükle
+        run: python -m pip install requests
+
+      - name: MGM XML kaynağını salt okunur test et
+        run: python src/mgm_feed_probe.py
