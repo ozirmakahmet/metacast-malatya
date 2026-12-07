@@ -1,0 +1,25 @@
+name: MGM Malatya İstasyon Coğrafya ve DEM Denetimi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  geography-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v7
+
+      - name: Python kur
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: DEM örnekleme bağımlılıklarını yükle
+        run: python -m pip install "numpy<2" "rasterio==1.4.3"
+
+      - name: MGM istasyon koordinatlarını ve Copernicus DEM yüzey yüksekliklerini denetle
+        run: python src/mgm_station_geography_audit.py --catalog data/mgm_malatya_station_geography_audit.json
