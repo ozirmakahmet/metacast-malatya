@@ -2,13 +2,16 @@ name: 7/24 Saatlik Veri Toplayıcı ve Doğrulama
 
 on:
   schedule:
-    # Her saat başı otomatik çalışır (UTC)
     - cron: '0 * * * *'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   collect-data:
     runs-on: ubuntu-latest
+
     steps:
       - name: Depoyu Çek
         uses: actions/checkout@v7
@@ -25,7 +28,8 @@ jobs:
       - name: Saatlik Ölçümü Al ve Veritabanına Yaz
         run: |
           python src/cron_logger.py
-                - name: MGM Malatya Ham Gözlemlerini Arşivle
+
+      - name: MGM Malatya Ham Gözlemlerini Arşivle
         continue-on-error: true
         run: |
           python src/mgm_observation_collector.py
