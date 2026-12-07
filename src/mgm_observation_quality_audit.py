@@ -1,12 +1,9 @@
-"""Read-only quality audit for archived raw MGM Malatya observations.
+"""Read-only quality and temporal-coverage audit for archived MGM observations.
 
-This module does not modify SQLite, convert units, infer missing values, or feed
-any data into machine learning. It summarizes stored raw XML values, checks a
-small set of broad physical-plausibility conditions under explicitly labelled
-field hypotheses, and reports how many distinct LTAT observation timestamps
-are available for further MGM/METAR comparison.
+This script does not write to SQLite, convert units, infer missing values, or
+feed observations into machine learning. It summarizes raw fields and reports
+temporal coverage for every Malatya station, plus detailed LTAT diagnostics.
 """
-
 from __future__ import annotations
 
 import argparse
@@ -14,9 +11,7 @@ import json
 import math
 import sqlite3
 import statistics
-import sys
-import unicodedata
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,12 +22,6 @@ DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "metacast_logs.
 MISSING_TOKENS = {"", "-99", "-99,0", "-99.0", "-999", "-999,0", "-999.0"}
 NUMERIC_FIELDS = ("tmp", "dew", "ws", "wd", "press", "vv", "nem")
 LTAT_ID = "LTAT"
-
-
-def normalize_text(value: Any) -> str:
-    text = str(value or "").strip().casefold().replace("ı", "i")
-    text = unicodedata.normalize("NFKD", text)
-    return "".join(ch for ch in text if not unicodedata.combining(ch))
 
 
 def parse_number(raw: Any) -> float | None:
@@ -46,6 +35,17 @@ def parse_number(raw: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return value if math.isfinite(value) else None
+
+
+def parse_raw_timestamp(raw: Any) -> datetime | None:
+    """Parse the observed 10-digit YYMMDDHHmm shape without assigning a timezone."""
+    text = str(raw or "").strip()
+    if len(text) != 10 or not text.isdigit():
+        return None
+    try:
+        return datetime.strptime(text, "%y%m%d%H%M")
+    except ValueError:
+        return None
 
 
 def open_read_only(db_path: Path) -> sqlite3.Connection:
@@ -66,10 +66,9 @@ def read_observations(connection: sqlite3.Connection, limit: int) -> list[dict[s
         raise RuntimeError(
             "mgm_raw_observations tablosu bulunamadı. Önce MGM ham gözlem toplayıcısını çalıştırın."
         )
-
     rows = connection.execute(
         """
-        SELECT id, station_key, feed_staind, province_raw, district_raw,
+        SELECT id, run_id, station_key, feed_staind, province_raw, district_raw,
                station_name_raw, tarih_raw, rasat_t_raw, captured_at_utc,
                raw_fields_json
         FROM mgm_raw_observations
@@ -79,7 +78,6 @@ def read_observations(connection: sqlite3.Connection, limit: int) -> list[dict[s
         """,
         (limit,),
     ).fetchall()
-
     result: list[dict[str, Any]] = []
     for row in rows:
         try:
@@ -94,87 +92,6 @@ def read_observations(connection: sqlite3.Connection, limit: int) -> list[dict[s
     return result
 
 
-def parse_raw_timestamp(raw: Any) -> datetime | None:
-    text = str(raw or "").strip()
-    if len(text) != 10 or not text.isdigit():
-        return None
-    try:
-        return datetime.strptime(text, "%y%m%d%H%M")
-    except ValueError:
-        return None
-
-
-def timestamp_diagnostics(rows: list[dict[str, Any]], station_id: str) -> None:
-    selected = [
-        row for row in rows
-        if str(row.get("feed_staind") or "").strip().upper() == station_id
-    ]
-    if not selected:
-        print(f"\n{station_id} için arşivlenmiş gözlem bulunamadı.")
-        return
-
-    tarih_values = {str(row.get("tarih_raw") or "").strip() for row in selected}
-    rasat_values = {str(row.get("rasat_t_raw") or "").strip() for row in selected}
-    print(f"\n{station_id} ZAMAN GEÇMİŞİ")
-    print(f"  Ham arşiv satırı: {len(selected)}")
-    print(f"  Farklı Tarih değeri: {len(tarih_values)}")
-    print(f"  Farklı rasatT değeri: {len(rasat_values)}")
-
-    parsed_tarih: list[datetime] = []
-    parsed_rasat: list[datetime] = []
-    utc_capture_gaps: list[float] = []
-    local_capture_gaps: list[float] = []
-    istanbul = ZoneInfo("Europe/Istanbul")
-
-    for row in selected:
-        raw_tarih = parse_raw_timestamp(row.get("tarih_raw"))
-        raw_rasat = parse_raw_timestamp(row.get("rasat_t_raw"))
-        if raw_tarih:
-            parsed_tarih.append(raw_tarih)
-        if raw_rasat:
-            parsed_rasat.append(raw_rasat)
-
-        captured_raw = row.get("captured_at_utc")
-        if not captured_raw or not raw_tarih:
-            continue
-        try:
-            captured = datetime.fromisoformat(str(captured_raw).replace("Z", "+00:00"))
-            if captured.tzinfo is None:
-                captured = captured.replace(tzinfo=timezone.utc)
-            captured = captured.astimezone(timezone.utc)
-        except ValueError:
-            continue
-
-        utc_candidate = raw_tarih.replace(tzinfo=timezone.utc)
-        local_candidate = raw_tarih.replace(tzinfo=istanbul).astimezone(timezone.utc)
-        utc_capture_gaps.append(abs((captured - utc_candidate).total_seconds()) / 60.0)
-        local_capture_gaps.append(abs((captured - local_candidate).total_seconds()) / 60.0)
-
-    print(f"  YYMMDDHHmm biçiminde çözümlenebilen Tarih: {len(parsed_tarih)}")
-    print(f"  YYMMDDHHmm biçiminde çözümlenebilen rasatT: {len(parsed_rasat)}")
-    if utc_capture_gaps:
-        print(
-            "  captured_at_utc ile ham Tarih farkı — UTC varsayımı, dakika: "
-            f"min={min(utc_capture_gaps):.1f}, medyan={statistics.median(utc_capture_gaps):.1f}, "
-            f"maks={max(utc_capture_gaps):.1f}"
-        )
-        print(
-            "  captured_at_utc ile ham Tarih farkı — Türkiye saati varsayımı, dakika: "
-            f"min={min(local_capture_gaps):.1f}, medyan={statistics.median(local_capture_gaps):.1f}, "
-            f"maks={max(local_capture_gaps):.1f}"
-        )
-        print("  NOT: İndirme zamanı ile fark, zaman dilimini tek başına kanıtlamaz.")
-
-    print("  Son LTAT örnekleri (yakalama zamanı / Tarih / rasatT / tmp / ws / wd):")
-    for row in selected[:8]:
-        fields = row["fields"]
-        print(
-            "   - "
-            f"{row.get('captured_at_utc')} / {row.get('tarih_raw')} / {row.get('rasat_t_raw')} / "
-            f"{fields.get('tmp', '')} / {fields.get('ws', '')} / {fields.get('wd', '')}"
-        )
-
-
 def field_summary(rows: list[dict[str, Any]]) -> None:
     print("\nHAM ALAN DAĞILIMI")
     print("Değerler dönüştürülmeden ve birim varsayımı yapılmadan sayılır.")
@@ -184,11 +101,8 @@ def field_summary(rows: list[dict[str, Any]]) -> None:
         valid = [value for value in parsed if value is not None]
         missing_count = sum(value in MISSING_TOKENS for value in raw_values)
         zero_count = sum(value is not None and value == 0 for value in parsed)
-        if valid:
-            min_text = f"{min(valid):g}"
-            max_text = f"{max(valid):g}"
-        else:
-            min_text = max_text = "yok"
+        min_text = f"{min(valid):g}" if valid else "yok"
+        max_text = f"{max(valid):g}" if valid else "yok"
         print(
             f"  {field}: toplam={len(raw_values)}, sayısal={len(valid)}, "
             f"eksik-sentinel/boş={missing_count}, sıfır={zero_count}, "
@@ -199,7 +113,6 @@ def field_summary(rows: list[dict[str, Any]]) -> None:
 def plausibility_checks(rows: list[dict[str, Any]]) -> None:
     print("\nKEŞİFSEL FİZİKSEL TUTARLILIK KONTROLLERİ")
     print("Bunlar alan eşlemesini/birimi doğrulamaz; yalnızca şüpheli ham örnekleri işaretler.")
-
     checks: dict[str, list[str]] = defaultdict(list)
     for row in rows:
         fields = row["fields"]
@@ -210,8 +123,6 @@ def plausibility_checks(rows: list[dict[str, Any]]) -> None:
         wd = parse_number(fields.get("wd"))
         nem = parse_number(fields.get("nem"))
         press = parse_number(fields.get("press"))
-
-        # Wide, deliberately conservative ranges; these are not unit assertions.
         if tmp is not None and not (-90 <= tmp <= 60):
             checks["tmp geniş sıcaklık aralığı dışında (-90..60 hipotezi)"].append(label)
         if ws is not None and ws < 0:
@@ -226,24 +137,140 @@ def plausibility_checks(rows: list[dict[str, Any]]) -> None:
             checks["dew > tmp (yalnız dew çiğ noktasıysa tutarsız)"].append(label)
         if press == 0:
             checks["press tam sıfır (basınç hipotezi altında şüpheli)"].append(label)
-
     if not checks:
         print("  Bu geniş kontrollerde işaretlenen kayıt yok.")
     else:
         for rule, labels in checks.items():
-            unique_labels = list(dict.fromkeys(labels))
-            print(f"  {rule}: {len(labels)} kayıt; örnekler: {', '.join(unique_labels[:6])}")
-
+            print(f"  {rule}: {len(labels)} kayıt; örnekler: {', '.join(list(dict.fromkeys(labels))[:6])}")
     print("  `vv` için aralık kontrolü yapılmadı; kod/birim anlamı henüz belirsiz.")
     print("  Hiçbir değer otomatik düzeltilmedi veya silinmedi.")
 
 
+def parse_capture_time(raw: Any) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        value = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def station_history_summary(rows: list[dict[str, Any]]) -> None:
+    """Report timestamp coverage for all stations, without inferring time zone."""
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        key = str(row.get("feed_staind") or row.get("station_key") or "UNKNOWN").strip()
+        grouped[key].append(row)
+
+    print("\nTÜM MALATYA İSTASYONLARI — ZAMAN GEÇMİŞİ VE KAPSAMA")
+    print("YYMMDDHHmm dizgesi takvim zamanı olarak ayrıştırılır; burada UTC/yerel saat kararı verilmez.")
+    print("Kayıt sayısı ham içerik sürümlerini, farklı Tarih sayısı kaynak gözlem zamanlarını gösterir.")
+    print("Not: Aynı gözlem zamanı içinde içerik değişirse yeni ham sürüm oluşabilir.")
+
+    summaries: list[dict[str, Any]] = []
+    for key, station_rows in grouped.items():
+        tarih_raw = {str(row.get("tarih_raw") or "").strip() for row in station_rows} - {""}
+        rasat_raw = {str(row.get("rasat_t_raw") or "").strip() for row in station_rows} - {""}
+        parsed = sorted({value for value in (parse_raw_timestamp(v) for v in tarih_raw) if value})
+        capture_times = [value for value in (parse_capture_time(r.get("captured_at_utc")) for r in station_rows) if value]
+        run_ids = {row.get("run_id") for row in station_rows if row.get("run_id") is not None}
+        names = [str(row.get("station_name_raw") or "").strip() for row in station_rows]
+        districts = [str(row.get("district_raw") or "").strip() for row in station_rows]
+        parsed_intervals = [
+            (later - earlier).total_seconds() / 60.0
+            for earlier, later in zip(parsed, parsed[1:])
+        ]
+        mismatch_count = sum(
+            bool(str(row.get("tarih_raw") or "").strip())
+            and bool(str(row.get("rasat_t_raw") or "").strip())
+            and str(row.get("tarih_raw")).strip() != str(row.get("rasat_t_raw")).strip()
+            for row in station_rows
+        )
+        summaries.append({
+            "key": key,
+            "name": next((x for x in names if x), "?"),
+            "district": next((x for x in districts if x), "?"),
+            "rows": len(station_rows),
+            "tarih_count": len(tarih_raw),
+            "rasat_count": len(rasat_raw),
+            "parsed_count": len(parsed),
+            "latest_source_time": parsed[-1].isoformat(sep=" ") if parsed else "ayrıştırılamadı",
+            "first_source_time": parsed[0].isoformat(sep=" ") if parsed else "ayrıştırılamadı",
+            "latest_capture": max(capture_times).isoformat() if capture_times else "yok",
+            "run_ids": len(run_ids),
+            "intervals": parsed_intervals,
+            "timestamp_mismatches": mismatch_count,
+        })
+
+    summaries.sort(key=lambda item: (item["district"].casefold(), item["name"].casefold(), item["key"]))
+    print("\nİstasyon | İlçe | Ham satır | Farklı Tarih | Farklı rasatT | Farklı kaynak saati")
+    for item in summaries:
+        print(
+            f"  {item['key']} | {item['district']} | {item['rows']} | "
+            f"{item['tarih_count']} | {item['rasat_count']} | {item['parsed_count']}"
+        )
+        print(
+            f"    Ad={item['name']} | İlk={item['first_source_time']} | "
+            f"Son={item['latest_source_time']} | Son yakalama={item['latest_capture']} | "
+            f"Satır bulunan farklı run_id={item['run_ids']} | Tarih/rasatT farkı={item['timestamp_mismatches']}"
+        )
+        if item["intervals"]:
+            intervals = item["intervals"]
+            print(
+                f"    Kaynak zamanları arası fark (dakika; timezone atanmamış): "
+                f"min={min(intervals):.1f}, medyan={statistics.median(intervals):.1f}, maks={max(intervals):.1f}"
+            )
+        else:
+            print("    Kaynak zaman aralığı: hesaplanamadı (tek veya çözümlenemeyen zaman)")
+
+    station_total = len(summaries)
+    one_time = sum(item["parsed_count"] == 1 for item in summaries)
+    multiple = sum(item["parsed_count"] > 1 for item in summaries)
+    no_parse = sum(item["parsed_count"] == 0 for item in summaries)
+    print("\nİSTASYON KAPSAMA ÖZETİ")
+    print(f"  Raporlanan istasyon: {station_total}")
+    print(f"  Bir farklı kaynak gözlem zamanı bulunan: {one_time}")
+    print(f"  Birden fazla farklı kaynak gözlem zamanı bulunan: {multiple}")
+    print(f"  Tarih alanı ayrıştırılamayan: {no_parse}")
+    print("  Bu sayım istasyonların ölçüm sıklığını veya kesintisiz saatlik veri sağladığını kanıtlamaz.")
+
+
+def ltat_time_diagnostics(rows: list[dict[str, Any]]) -> None:
+    selected = [row for row in rows if str(row.get("feed_staind") or "").strip().upper() == LTAT_ID]
+    if not selected:
+        print("\nLTAT için arşivlenmiş gözlem bulunamadı.")
+        return
+    tarih_values = {str(row.get("tarih_raw") or "").strip() for row in selected}
+    rasat_values = {str(row.get("rasat_t_raw") or "").strip() for row in selected}
+    parsed = sorted({value for value in (parse_raw_timestamp(v) for v in tarih_values) if value})
+    print("\nLTAT AYRINTILI ZAMAN GEÇMİŞİ")
+    print(f"  Ham arşiv satırı: {len(selected)}")
+    print(f"  Farklı Tarih değeri: {len(tarih_values)}")
+    print(f"  Farklı rasatT değeri: {len(rasat_values)}")
+    print(f"  Ayrıştırılabilen farklı kaynak zamanı: {len(parsed)}")
+    if len(parsed) > 1:
+        intervals = [(b - a).total_seconds() / 60.0 for a, b in zip(parsed, parsed[1:])]
+        print(
+            f"  Kaynak zamanları arası fark (dakika; timezone atanmamış): "
+            f"min={min(intervals):.1f}, medyan={statistics.median(intervals):.1f}, maks={max(intervals):.1f}"
+        )
+    print("  Son LTAT örnekleri (yakalama zamanı / Tarih / rasatT / tmp / ws / wd):")
+    for row in sorted(selected, key=lambda x: str(x.get("captured_at_utc") or ""), reverse=True)[:8]:
+        fields = row["fields"]
+        print(
+            f"   - {row.get('captured_at_utc')} / {row.get('tarih_raw')} / {row.get('rasat_t_raw')} / "
+            f"{fields.get('tmp', '')} / {fields.get('ws', '')} / {fields.get('wd', '')}"
+        )
+
+
 def run(db_path: Path, limit: int) -> int:
-    print("MGM MALATYA HAM GÖZLEM KALİTE DENETİMİ")
+    print("MGM MALATYA HAM GÖZLEM KALİTE VE İSTASYON KAPSAMA DENETİMİ")
     print("Salt okunur: veritabanına yazılmaz, tablo/şema değiştirilmez.")
     print("Birim dönüşümü yapılmaz; alan eşleştirmeleri kesin kabul edilmez.")
     print(f"Veritabanı: {db_path}\n")
-
     try:
         connection = open_read_only(db_path)
         try:
@@ -262,7 +289,6 @@ def run(db_path: Path, limit: int) -> int:
     except (OSError, sqlite3.Error, RuntimeError) as error:
         print("HATA:", error)
         return 1
-
     if not rows:
         print("SONUÇ: Malatya için arşivlenmiş ham gözlem bulunamadı.")
         return 2
@@ -272,29 +298,19 @@ def run(db_path: Path, limit: int) -> int:
     print(f"MGM indirme/çalıştırma kaydı sayısı: {fetch_runs}")
     field_summary(rows)
     plausibility_checks(rows)
-    timestamp_diagnostics(rows, LTAT_ID)
-
-    print("\nSONUÇ: Denetim tamamlandı. Bu rapor kalite keşfidir; ölçüm standardı onayı veya model doğrulaması değildir.")
+    station_history_summary(rows)
+    ltat_time_diagnostics(rows)
+    print("\nSONUÇ: Denetim tamamlandı. Bu rapor kalite/kapsama keşfidir; ölçüm standardı onayı veya model doğrulaması değildir.")
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--db-path",
-        type=Path,
-        default=DEFAULT_DB_PATH,
-        help=f"SQLite dosyası (salt okunur; varsayılan: {DEFAULT_DB_PATH})",
-    )
-    parser.add_argument(
-        "--limit",
-        type=int,
-        default=20000,
-        help="En fazla kaç ham gözlem satırı okunacağı (varsayılan: 20000)",
-    )
+    parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH)
+    parser.add_argument("--limit", type=int, default=20000)
     args = parser.parse_args()
     if args.limit < 1:
-        parser.error("--limit en az 1 olmalıdır.")
+        parser.error("--limit en az 1 olmalıdır")
     return run(args.db_path, args.limit)
 
 
