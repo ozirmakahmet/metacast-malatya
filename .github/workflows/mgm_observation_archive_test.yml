@@ -23,3 +23,5 @@ jobs:
 
       - name: MGM verisini geçici test veritabanına yaz
         run: python src/mgm_observation_collector.py --db-path data/mgm_observations_test.db
+              - name: MGM ve METAR gözlemlerini salt okunur karşılaştır
+        run: python src/mgm_metar_validation_probe.py --db-path data/metacast_logs.db
