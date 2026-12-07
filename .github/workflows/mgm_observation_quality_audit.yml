@@ -1,0 +1,23 @@
+name: MGM Malatya Ham Gözlem Kalite Denetimi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit-mgm-observations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v7
+
+      - name: Python kur
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: MGM ham gözlem kalitesini salt okunur denetle
+        run: python src/mgm_observation_quality_audit.py --db-path data/metacast_logs.db --limit 20000
