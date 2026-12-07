@@ -1,0 +1,161 @@
+{
+  "metadata": {
+    "title": "MGM SonDurumlarTumu.xml alan sozlugu - gecici ve kanit durumu belirtilmis",
+    "source_url": "https://www.mgm.gov.tr/FTPDATA/analiz/SonDurumlarTumu.xml",
+    "prepared_at": "2026-12-07",
+    "purpose": "MGM son durum XML alanlarini ham arsivden bilimsel olarak kullanilabilir verilere gecmeden once belgelemek.",
+    "critical_rule": "Bu dosya XML alanlarinin MGM tarafindan resmi olarak tanimlandigini iddia etmez. Resmi genel meteoroloji birimleri ile XML alan adlarinin eslestirilmesi ayri bir kanit gerektirir. Durumu verified_feed_mapping olmayan alanlar donusturulmemeli veya model girdisi olarak kullanilmamalidir.",
+    "evidence_sources": [
+      {
+        "name": "MGM 2026 Iklim Istatistikleri Metaverisi",
+        "url": "https://mgm.gov.tr/FILES/resmi-istatistikler/2026_%C4%B0klim_Metaveri.pdf",
+        "supports": [
+          "MGM genel meteorolojik parametre birimleri: sicaklik °C, yagis mm veya kg/m2, nispi nem %, basinc hPa veya mb, ruzgar hizi m/s veya knot, ruzgar yonu 0-360 derece.",
+          "OMGİ olcumlerinin GMT zaman referansiyla raporlanmasi ve METAR gozlemlerinin GMT uzerinden uretilmesi hakkinda genel bilgi."
+        ],
+        "does_not_support": [
+          "SonDurumlarTumu.xml icindeki tmp, dew, ws, wd, press, vv ve nem alanlarinin resmi alan eslemesi.",
+          "Bu XML akisi icin ws alaninin m/s mi knot mu oldugu.",
+          "Tarih ve rasatT alanlarinin kesin formatinin ve zaman semantiginin resmi tanimi."
+        ]
+      }
+    ]
+  },
+  "field_dictionary": {
+    "Tarih": {
+      "candidate_meaning": "Kaynak kaydinda bulunan tarih/saat metni",
+      "xml_specific_mapping_status": "unverified",
+      "raw_sample": "2612071855",
+      "format_hypothesis": "YYMMDDHHmm gibi gorunuyor; resmi XML semasi ile dogrulanmadi.",
+      "timezone": "unverified",
+      "handling": "Ham metin olarak sakla. UTC veya Europe/Istanbul donusumu yapma."
+    },
+    "rasatT": {
+      "candidate_meaning": "Rasat/g ozlem zamanina ait tarih-saat alani olabilir",
+      "xml_specific_mapping_status": "unverified",
+      "raw_sample": "2612071855",
+      "format_hypothesis": "YYMMDDHHmm gibi gorunuyor; resmi XML semasi ile dogrulanmadi.",
+      "timezone": "unverified",
+      "handling": "Tarih alanindan ayri ham metin olarak sakla. Iki alanin anlami ayni varsayilmasin."
+    },
+    "staind": {
+      "candidate_meaning": "MGM son durum akisindaki istasyon/akis kimligi",
+      "xml_specific_mapping_status": "observed_in_feed",
+      "raw_samples": ["17706", "17764", "LTAT", "LTAO"],
+      "handling": "Icerigi oldugu gibi sakla. MGM istasyon katalog numarasi veya ICAO koduyla ayni alan kabul etme; ayri kimlik alanlari olarak tut."
+    },
+    "ili": {
+      "candidate_meaning": "Il adi",
+      "xml_specific_mapping_status": "observed_in_feed",
+      "raw_sample": "MALATYA",
+      "handling": "Il filtresi icin kullanilabilir; ham deger de korunmali."
+    },
+    "ilcesi": {
+      "candidate_meaning": "Ilce/bolge metni",
+      "xml_specific_mapping_status": "observed_in_feed",
+      "raw_samples": ["AKCADAG", "ARAPKIR", "YESILYURT", "MERKEZ"],
+      "handling": "Ham degeri koru. Yazim/ASCII normalizasyonunu yalniz arama icin ayri alanda yap; orijinal degeri degistirme."
+    },
+    "istadi": {
+      "candidate_meaning": "Istasyon adi",
+      "xml_specific_mapping_status": "observed_in_feed",
+      "handling": "Ham degeri koru. Istasyon eslesmesini yalniz istasyon adi benzerligine gore yapma."
+    },
+    "ilP": {
+      "candidate_meaning": "Il ile iliskili sayisal kod olabilir",
+      "xml_specific_mapping_status": "unverified",
+      "raw_sample": "44",
+      "handling": "Resmi kod listesi bulunana kadar ham metin olarak sakla."
+    },
+    "ilkodu": {
+      "candidate_meaning": "Il/istasyon kodu olabilir",
+      "xml_specific_mapping_status": "unverified",
+      "raw_sample": "-99",
+      "handling": "Anlami ve -99 kodunun semantigi belgelenene kadar yorumlama."
+    },
+    "Durum": {
+      "candidate_meaning": "Metinsel hava durumu aciklamasi",
+      "xml_specific_mapping_status": "observed_in_feed",
+      "raw_sample": "COK BULUTLU",
+      "handling": "Metin varsa ham haliyle sakla. Bos degeri 'acik' veya 'yagis yok' olarak yorumlama."
+    },
+    "DurumNo": {
+      "candidate_meaning": "Durum/hadise kodu olabilir",
+      "xml_specific_mapping_status": "unverified",
+      "raw_sample": "-23",
+      "handling": "Resmi kod tablosu bulunana kadar kodu aciklamaya cevirme."
+    },
+    "HadiseNo": {
+      "candidate_meaning": "Meteorolojik hadise kodu olabilir",
+      "xml_specific_mapping_status": "unverified",
+      "raw_sample": "-23",
+      "handling": "Resmi kod tablosu bulunana kadar kodu aciklamaya cevirme."
+    },
+    "tmp": {
+      "candidate_meaning": "Hava sicakligi olma ihtimali yuksek",
+      "xml_specific_mapping_status": "provisional_name_based_only",
+      "raw_samples": ["-9,3", "-4,1", "-0,6"],
+      "general_mgm_unit_reference": "MGM genel metaverisinde sicaklik birimi °C olarak belirtilir; bu, tmp alaninin XML icindeki resmi eslemesini tek basina kanitlamaz.",
+      "handling": "Ham metni sakla. XML alan eslemesi ve ondalik bicim dokumani dogrulanmadan sayiya donusturme veya tahminlerle karsilastirma."
+    },
+    "dew": {
+      "candidate_meaning": "Cig noktasi veya baska bir nem parametresi olabilir",
+      "xml_specific_mapping_status": "unverified",
+      "observed_pattern": "Paylasilan 24 Malatya kaydinin tamaminda 0 goruldu.",
+      "handling": "0 degerini eksik veya gercek cig noktasi olarak siniflandirma. Resmi alan aciklamasi olmadan kullanma."
+    },
+    "ws": {
+      "candidate_meaning": "Ruzgar hizi olma ihtimali yuksek",
+      "xml_specific_mapping_status": "provisional_name_based_only",
+      "raw_samples": ["0", "1,3", "7,3", "10", "-99"],
+      "general_mgm_unit_reference": "MGM genel metaverisi ruzgar hizinda m/s ve knot birimlerini listeler; bu XML akisinin hangi birimi kullandigi dogrulanmadi.",
+      "handling": "Ham metni sakla. Birim resmi olarak dogrulanana kadar km/sa, m/s veya knot donusumu yapma. -99 ve 0 degerlerini ayri koru."
+    },
+    "wd": {
+      "candidate_meaning": "Ruzgar yonu olma ihtimali yuksek",
+      "xml_specific_mapping_status": "provisional_name_based_only",
+      "raw_samples": ["0", "124", "299", "321", "-99"],
+      "general_mgm_unit_reference": "MGM genel metaverisi ruzgar yonunu 0-360 acisal derece olarak tanimlar; bu XML alaninin kesin eslemesi ayrica dogrulanmali.",
+      "handling": "Ham metni sakla. -99 degerini yon olarak yorumlama. 0 degerini eksik varsayma."
+    },
+    "press": {
+      "candidate_meaning": "Atmosfer basinci olma ihtimali yuksek",
+      "xml_specific_mapping_status": "provisional_name_based_only",
+      "observed_pattern": "Paylasilan 24 Malatya kaydinin tamaminda 0 goruldu.",
+      "general_mgm_unit_reference": "MGM genel metaverisi basinc icin hPa veya mb birimlerini listeler; bu XML alaninin kesin eslemesi ve olcek bilgisi dogrulanmadi.",
+      "handling": "Ham metni sakla. 0 degerini gecerli basinc olcumu olarak kullanma; fakat ham arsivden de silme. Alan semasi ve kalite kodu dogrulanana kadar model girdisi/validasyon olcumu yapma."
+    },
+    "vv": {
+      "candidate_meaning": "Gorus mesafesi olma ihtimali var",
+      "xml_specific_mapping_status": "unverified",
+      "observed_pattern": "Paylasilan 24 Malatya kaydinda 22 kayit -99 idi.",
+      "general_mgm_unit_reference": "MGM genel metaverisinde gorus meteorolojik parametre olarak sayilir; bu XML alaninin birimi bulunamadi.",
+      "handling": "Ham metni sakla. -99 ve diger kodlar resmi aciklama olmadan cevrilmemeli."
+    },
+    "nem": {
+      "candidate_meaning": "Bagil nem olma ihtimali yuksek",
+      "xml_specific_mapping_status": "provisional_name_based_only",
+      "raw_samples": ["49", "57", "85", "100"],
+      "general_mgm_unit_reference": "MGM genel metaverisi nispi nemin % olarak ifade edildigini belirtir; nem alaninin XML icindeki resmi eslemesi ayrica dogrulanmali.",
+      "handling": "Ham metni sakla. Alan eslemesi teyit edilmeden normalize etme veya ML girdisi olarak kullanma."
+    }
+  },
+  "observed_feed_limitations": [
+    "Paylasilan 24 Malatya kaydinda acik bir yagis miktari alan adi bulunmadi.",
+    "Bu nedenle Durum/Hadise kodlari mm cinsinden yagis miktari yerine kullanilamaz.",
+    "Paylasilan ornekte dew ve press alanlari her kayitta 0 idi; bunlarin anlam ve kalite kodlari acik degil.",
+    "vv alaninda paylasilan ornekte 22/24 kayit -99 idi.",
+    "XML Last-Modified basligi, tek basina her istasyon kaydinin gozlem zamani yerine kullanilamaz.",
+    "captured_at_utc, kolektorun veriyi indirdigi zamandir; Tarih ve rasatT alanlarinin yerine gecmez."
+  ],
+  "ingestion_policy": {
+    "keep_raw_xml_fields": true,
+    "store_values_as_strings_until_verified": true,
+    "never_replace_missing_with_zero": true,
+    "never_treat_zero_as_missing_without_parameter_specific_rule": true,
+    "do_not_convert_units_until_feed_specific_units_are_documented": true,
+    "do_not_parse_Tarih_or_rasatT_into_local_time_until_timezone_is_verified": true,
+    "do_not_use_unverified_fields_for_model_training_or_validation": true,
+    "precipitation_validation_source_required": true
+  }
+}
