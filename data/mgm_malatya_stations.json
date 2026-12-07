@@ -23,7 +23,14 @@
       "METAR": "Airport aviation observation; MGM describes hourly or half-hourly reporting",
       "DAILY_CLIMATE": "Daily climate observation; some variables are evaluated for the previous 24 hours",
       "SMALL_CLIMATE": "Small climate station; MGM lists precipitation, wind and temperature, but this catalogue does not assume hourly frequency"
-    }
+    },
+    "coordinate_method": "Coordinates copied from the map links attached to each station row on the MGM regional station-network page.",
+    "coordinate_limitations": [
+      "Coordinates represent the MGM page map marker and have not been independently verified as the exact sensor mast/rain-gauge position.",
+      "Do not use these coordinates for high-resolution terrain extraction or station-level scientific validation until sensor-site position is confirmed.",
+      "Elevation remains null because it was not provided by the cited MGM station-network page.",
+      "feed_staind is stored separately from station_number and ICAO. Only exact, directly supported matches are populated; other values remain null."
+    ]
   },
   "stations": [
     {
@@ -32,13 +39,25 @@
       "district": "Akçadağ",
       "station_name": "Sultansuyu Tigem",
       "omgi_code": "211",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
-      "sensor_codes": ["RSNY", "TS", "B"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
+      "sensor_codes": [
+        "RSNY",
+        "TS",
+        "B"
+      ],
       "sensor_list_status": "published",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.3406,
+      "longitude": 38.0586,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": "17706"
     },
     {
       "station_number": "17764",
@@ -46,13 +65,25 @@
       "district": "Arapgir",
       "station_name": "Arapgir",
       "omgi_code": "151",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
-      "sensor_codes": ["RSNY", "TS", "B"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
+      "sensor_codes": [
+        "RSNY",
+        "TS",
+        "B"
+      ],
       "sensor_list_status": "published",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 39.0405,
+      "longitude": 38.4875,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": "17764"
     },
     {
       "station_number": null,
@@ -60,13 +91,21 @@
       "district": "Arguvan",
       "station_name": "Arguvan",
       "omgi_code": "199",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
       "sensor_codes": null,
       "sensor_list_status": "not_listed_on_source_page",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.78,
+      "longitude": 39.27,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": null
     },
     {
       "station_number": "17842",
@@ -74,13 +113,25 @@
       "district": "Balaban",
       "station_name": "Balaban",
       "omgi_code": "151",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
-      "sensor_codes": ["RSNY", "TS", "B"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
+      "sensor_codes": [
+        "RSNY",
+        "TS",
+        "B"
+      ],
       "sensor_list_status": "published",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.4728,
+      "longitude": 37.5913,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": "17842"
     },
     {
       "station_number": null,
@@ -88,13 +139,21 @@
       "district": "Battalgazi",
       "station_name": "Meyvecilik Arş. (TAGEM)",
       "omgi_code": "199",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
       "sensor_codes": null,
       "sensor_list_status": "not_listed_on_source_page",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.4118,
+      "longitude": 38.3864,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": null
     },
     {
       "station_number": null,
@@ -102,13 +161,21 @@
       "district": "Darende",
       "station_name": "Darende",
       "omgi_code": "199",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
       "sensor_codes": null,
       "sensor_list_status": "not_listed_on_source_page",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.55,
+      "longitude": 37.51,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": null
     },
     {
       "station_number": "17872",
@@ -116,13 +183,25 @@
       "district": "Doğanşehir",
       "station_name": "Doğanşehir",
       "omgi_code": "151",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
-      "sensor_codes": ["RSNY", "TS", "B"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
+      "sensor_codes": [
+        "RSNY",
+        "TS",
+        "B"
+      ],
       "sensor_list_status": "published",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.0958,
+      "longitude": 37.8873,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": "17872"
     },
     {
       "station_number": "5198",
@@ -130,13 +209,21 @@
       "district": "Hekimhan",
       "station_name": "Hekimhan",
       "omgi_code": "199",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
       "sensor_codes": null,
       "sensor_list_status": "not_listed_on_source_page",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.8163,
+      "longitude": 37.9329,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": null
     },
     {
       "station_number": "17845",
@@ -144,13 +231,25 @@
       "district": "Kale",
       "station_name": "Kale",
       "omgi_code": "151",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
-      "sensor_codes": ["RSNY", "TS", "B"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
+      "sensor_codes": [
+        "RSNY",
+        "TS",
+        "B"
+      ],
       "sensor_list_status": "published",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.4073,
+      "longitude": 38.7507,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": "17845"
     },
     {
       "station_number": "5196",
@@ -158,13 +257,22 @@
       "district": "Kuluncak",
       "station_name": "Kuluncak",
       "omgi_code": "199",
-      "station_type": ["OMGI", "SMALL_CLIMATE"],
-      "observation_types": ["SMALL_CLIMATE"],
+      "station_type": [
+        "OMGI",
+        "SMALL_CLIMATE"
+      ],
+      "observation_types": [
+        "SMALL_CLIMATE"
+      ],
       "sensor_codes": null,
       "sensor_list_status": "not_listed_on_source_page",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.8857,
+      "longitude": 37.6703,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": null
     },
     {
       "station_number": "17200",
@@ -172,13 +280,27 @@
       "district": "Merkez",
       "station_name": "Erhaç Havalimanı",
       "omgi_code": "MYD",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI", "SYNOPTIC", "METAR"],
-      "sensor_codes": ["RSNY", "TS", "B"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI",
+        "SYNOPTIC",
+        "METAR"
+      ],
+      "sensor_codes": [
+        "RSNY",
+        "TS",
+        "B"
+      ],
       "sensor_list_status": "published",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.4343,
+      "longitude": 38.0934,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": "LTAT"
     },
     {
       "station_number": "17199",
@@ -186,13 +308,28 @@
       "district": "Merkez",
       "station_name": "Malatya",
       "omgi_code": "151",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI", "SYNOPTIC", "DAILY_CLIMATE"],
-      "sensor_codes": ["RSNY", "TS", "B", "G"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI",
+        "SYNOPTIC",
+        "DAILY_CLIMATE"
+      ],
+      "sensor_codes": [
+        "RSNY",
+        "TS",
+        "B",
+        "G"
+      ],
       "sensor_list_status": "published",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.3367,
+      "longitude": 38.2173,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": "17199"
     },
     {
       "station_number": "17197",
@@ -200,13 +337,21 @@
       "district": "Merkez",
       "station_name": "Malatya Tulga Havalimanı",
       "omgi_code": null,
-      "station_type": ["METAR"],
-      "observation_types": ["METAR"],
+      "station_type": [
+        "METAR"
+      ],
+      "observation_types": [
+        "METAR"
+      ],
       "sensor_codes": null,
       "sensor_list_status": "not_listed_on_source_page",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.35,
+      "longitude": 38.25,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": "LTAO"
     },
     {
       "station_number": null,
@@ -214,13 +359,21 @@
       "district": "Pütürge",
       "station_name": "Pütürge",
       "omgi_code": "199+47",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
       "sensor_codes": null,
       "sensor_list_status": "not_listed_on_source_page",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.2,
+      "longitude": 38.87,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": null
     },
     {
       "station_number": null,
@@ -228,13 +381,21 @@
       "district": "Yazıhan",
       "station_name": "Yazıhan",
       "omgi_code": "199+47",
-      "station_type": ["OMGI"],
-      "observation_types": ["OMGI"],
+      "station_type": [
+        "OMGI"
+      ],
+      "observation_types": [
+        "OMGI"
+      ],
       "sensor_codes": null,
       "sensor_list_status": "not_listed_on_source_page",
-      "latitude": null,
-      "longitude": null,
-      "elevation_m": null
+      "latitude": 38.5968,
+      "longitude": 38.1878,
+      "elevation_m": null,
+      "coordinate_source": "MGM official station-network page map link",
+      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
+      "feed_staind": null
     }
   ]
 }
