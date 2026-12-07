@@ -30,7 +30,27 @@
       "Do not use these coordinates for high-resolution terrain extraction or station-level scientific validation until sensor-site position is confirmed.",
       "Elevation remains null because it was not provided by the cited MGM station-network page.",
       "feed_staind is stored separately from station_number and ICAO. Only exact, directly supported matches are populated; other values remain null."
-    ]
+    ],
+    "coordinate_cross_checks": [
+      {
+        "station_name": "Arguvan",
+        "feed_staind": "18189",
+        "previous_catalogue_coordinates": {
+          "latitude": 38.78,
+          "longitude": 39.27
+        },
+        "revised_coordinates": {
+          "latitude": 38.7806,
+          "longitude": 38.2639
+        },
+        "elevation_m": 1170,
+        "source": "Duzce University doctoral thesis (2017), Table 2.27",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "cross_check_url": "https://www.haritamap.com/yer/arguvan-arguvan",
+        "limitations": "Secondary historical station location; independent district-centre coordinate is not proof of exact sensor mast position or that the station has not moved."
+      }
+    ],
+    "purpose_note": "One coordinate/elevation entry (Arguvan) was revised using a secondary academic station table and an independent geographic cross-check. Do not treat this as a surveyed sensor location."
   },
   "stations": [
     {
@@ -99,13 +119,18 @@
       ],
       "sensor_codes": null,
       "sensor_list_status": "not_listed_on_source_page",
-      "latitude": 38.78,
-      "longitude": 39.27,
-      "elevation_m": null,
-      "coordinate_source": "MGM official station-network page map link",
-      "coordinate_source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
-      "coordinate_status": "official_map_marker_not_yet_verified_as_sensor_position",
-      "feed_staind": null
+      "latitude": 38.7806,
+      "longitude": 38.2639,
+      "elevation_m": 1170,
+      "coordinate_source": "Duzce University doctoral thesis (2017), Table 2.27 (meteorological station location data); current MGM live XML confirms station name/district and feed_staind",
+      "coordinate_source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+      "coordinate_status": "secondary_academic_station_reference_crosschecked; exact current sensor_mast_position_not_independently_verified",
+      "feed_staind": "18189",
+      "coordinate_crosscheck_source": "Independent public geographic listing for Arguvan district centre; corroborates longitude near 38.2637, not the exact sensor mast",
+      "coordinate_crosscheck_source_url": "https://www.haritamap.com/yer/arguvan-arguvan",
+      "elevation_source": "Duzce University doctoral thesis (2017), Table 2.27",
+      "elevation_source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+      "metadata_review_note": "Prior catalogue longitude 39.27 was inconsistent with the academic station table and independent district-centre coordinate. Replaced with 38.2639. Elevation 1170 m is a historical secondary-source station value; current site continuity should be verified before high-resolution terrain sampling."
     },
     {
       "station_number": "17842",
