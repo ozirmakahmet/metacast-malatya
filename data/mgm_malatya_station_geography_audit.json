@@ -1,0 +1,626 @@
+{
+  "metadata": {
+    "title": "MGM Malatya – 24 canlı XML kaydı için coğrafi doğrulama envanteri",
+    "created_on": "2026-12-07",
+    "purpose": "Preserve separate coordinate/elevation sources and prevent unverified station positions from entering terrain or ML features.",
+    "live_feed_source": {
+      "name": "MGM SonDurumlarTumu.xml",
+      "url": "https://www.mgm.gov.tr/FTPDATA/analiz/SonDurumlarTumu.xml",
+      "scope": "User-provided 2026-12-07 XML output; 24 records where ili=MALATYA."
+    },
+    "academic_geography_source": {
+      "name": "Oğuz Ateş (2017), Düzce Üniversitesi doktora tezi, Çizelge 2.27",
+      "url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+      "scope": "12 station rows with coordinates and elevations; historical secondary reference. Source table reported 7 active and 5 inactive as of 2017; this old status is NOT treated as current status."
+    },
+    "join_method": "feed_staind identifiers and station names were matched against the exact station records in the provided MGM live XML output. Geographic reference rows are attached by station name/district and known station ID mappings; ambiguous records are not inferred.",
+    "critical_rules": [
+      "Do not overwrite MGM map markers with historical academic coordinates automatically.",
+      "Do not use map markers or historical coordinates for high-resolution DEM sampling until exact current sensor mast/rain-gauge position is confirmed.",
+      "Do not interpret a 2017 active/inactive status as current operational status.",
+      "Null coordinates/elevations mean not verified, not zero.",
+      "Airport ARP data must remain separate from meteorological sensor coordinates."
+    ],
+    "mgm_network_map_source": {
+      "name": "MGM Meteoroloji 13. Bölge Müdürlüğü – Malatya gözlem şebekesi",
+      "url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+      "scope": "15 catalogue entries; map markers only, not independently confirmed sensor positions."
+    }
+  },
+  "stations": [
+    {
+      "feed_staind": "LTAT",
+      "feed_station_name": "MALATYA ERHAÇ HAVALİMANI",
+      "feed_district_raw": "AKCADAG",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Erhaç Havalimanı",
+      "catalogue_district": "Merkez",
+      "mgm_network_map_marker": {
+        "latitude": 38.4343,
+        "longitude": 38.0934,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "official_map_marker_only_pending_sensor_site_confirmation",
+      "geography_notes": [
+        "Airport ARP coordinates/elevation are airport reference data, not proof of the exact meteorological sensor location; keep separate from sensor-site coordinates.",
+        "Airport AIP coordinates/elevation are stored separately and must not replace the MGM station sensor coordinates."
+      ],
+      "airport_reference_data": {
+        "facility": "Malatya Erhaç Airport",
+        "airport_reference_point_latitude": 38.432222,
+        "airport_reference_point_longitude": 38.083056,
+        "airport_elevation_m": 864.84,
+        "source_date": "2026-03-19",
+        "source_title": "Türkiye AIP, LTAT AD 2.2 Aerodrome Geographical and Administrative Data",
+        "source_url": "https://www.dhmi.gov.tr/AIPDocuments/LT_AD_2_LTAT_en.pdf",
+        "important_limit": "Airport reference point and aerodrome elevation; not the exact MGM meteorological sensor mast location."
+      }
+    },
+    {
+      "feed_staind": "17706",
+      "feed_station_name": "AKÇADAĞ/SULTANSUYU TİGEM",
+      "feed_district_raw": "AKCADAG",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Sultansuyu Tigem",
+      "catalogue_district": "Akçadağ",
+      "mgm_network_map_marker": {
+        "latitude": 38.3406,
+        "longitude": 38.0586,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "official_map_marker_only_pending_sensor_site_confirmation",
+      "geography_notes": []
+    },
+    {
+      "feed_staind": "17764",
+      "feed_station_name": "ARAPGİR",
+      "feed_district_raw": "ARAPKİR",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Arapgir",
+      "catalogue_district": "Arapgir",
+      "mgm_network_map_marker": {
+        "latitude": 39.0405,
+        "longitude": 38.4875,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Arapgir",
+        "latitude": 39.0405,
+        "longitude": 38.4875,
+        "elevation_m": 1200,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 0.0,
+      "coordinate_use_status": "two_sources_spatially_consistent_but_sensor_site_still_unverified",
+      "geography_notes": []
+    },
+    {
+      "feed_staind": "18189",
+      "feed_station_name": "ARGUVAN",
+      "feed_district_raw": "ARGUVAN",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Arguvan",
+      "catalogue_district": "Arguvan",
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Arguvan",
+        "latitude": 38.7806,
+        "longitude": 38.2639,
+        "elevation_m": 1170,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "historical_academic_reference_only_current_mgm_marker_not_in_directory",
+      "geography_notes": [
+        "The corrected Arguvan coordinate in the current catalogue comes from the 2017 academic station table, not an independently verified current MGM map marker."
+      ]
+    },
+    {
+      "feed_staind": "17842",
+      "feed_station_name": "DARANDE/BALABAN",
+      "feed_district_raw": "DARENDE",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Balaban",
+      "catalogue_district": "Balaban",
+      "mgm_network_map_marker": {
+        "latitude": 38.4728,
+        "longitude": 37.5913,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Balaban",
+        "latitude": 38.4728,
+        "longitude": 37.5913,
+        "elevation_m": 1098,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 0.0,
+      "coordinate_use_status": "two_sources_spatially_consistent_but_sensor_site_still_unverified",
+      "geography_notes": []
+    },
+    {
+      "feed_staind": "18187",
+      "feed_station_name": "BATTALGAZİ/MEYVECİLİK ARŞ.(TAGEM)",
+      "feed_district_raw": "BATTALGAZİ",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Meyvecilik Arş. (TAGEM)",
+      "catalogue_district": "Battalgazi",
+      "mgm_network_map_marker": {
+        "latitude": 38.4118,
+        "longitude": 38.3864,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "official_map_marker_only_pending_sensor_site_confirmation",
+      "geography_notes": []
+    },
+    {
+      "feed_staind": "18185",
+      "feed_station_name": "DARENDE",
+      "feed_district_raw": "DARENDE",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Darende",
+      "catalogue_district": "Darende",
+      "mgm_network_map_marker": {
+        "latitude": 38.55,
+        "longitude": 37.51,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Darende",
+        "latitude": 38.5603,
+        "longitude": 37.4908,
+        "elevation_m": 1062,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 2024.6,
+      "coordinate_use_status": "source_coordinates_differ_review_before_dem_sampling",
+      "geography_notes": [
+        "MGM web map marker and 2017 academic station reference differ; do not silently choose one for high-resolution DEM extraction."
+      ]
+    },
+    {
+      "feed_staind": "17872",
+      "feed_station_name": "DOĞANŞEHİR",
+      "feed_district_raw": "DOGANSEHİR",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Doğanşehir",
+      "catalogue_district": "Doğanşehir",
+      "mgm_network_map_marker": {
+        "latitude": 38.0958,
+        "longitude": 37.8873,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Doğanşehir",
+        "latitude": 38.0958,
+        "longitude": 37.8873,
+        "elevation_m": 1223,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 0.0,
+      "coordinate_use_status": "two_sources_spatially_consistent_but_sensor_site_still_unverified",
+      "geography_notes": []
+    },
+    {
+      "feed_staind": "18183",
+      "feed_station_name": "HEKİMHAN",
+      "feed_district_raw": "HEKİMHAN",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Hekimhan",
+      "catalogue_district": "Hekimhan",
+      "mgm_network_map_marker": {
+        "latitude": 38.8163,
+        "longitude": 37.9329,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Hekimhan",
+        "latitude": 38.8122,
+        "longitude": 37.9508,
+        "elevation_m": 1227,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 1616.5,
+      "coordinate_use_status": "source_coordinates_differ_review_before_dem_sampling",
+      "geography_notes": [
+        "MGM web map marker and 2017 academic station reference differ; do not silently choose one for high-resolution DEM extraction."
+      ]
+    },
+    {
+      "feed_staind": "17845",
+      "feed_station_name": "MALATYA/KALE",
+      "feed_district_raw": "KALE",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Kale",
+      "catalogue_district": "Kale",
+      "mgm_network_map_marker": {
+        "latitude": 38.4073,
+        "longitude": 38.7507,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Kale",
+        "latitude": 38.4073,
+        "longitude": 38.7507,
+        "elevation_m": 722,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 0.0,
+      "coordinate_use_status": "two_sources_spatially_consistent_but_sensor_site_still_unverified",
+      "geography_notes": []
+    },
+    {
+      "feed_staind": "18184",
+      "feed_station_name": "KULUNCAK",
+      "feed_district_raw": "KULUNCAK",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Kuluncak",
+      "catalogue_district": "Kuluncak",
+      "mgm_network_map_marker": {
+        "latitude": 38.8857,
+        "longitude": 37.6703,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Kuluncak",
+        "latitude": 38.885,
+        "longitude": 37.6647,
+        "elevation_m": 1343,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 490.9,
+      "coordinate_use_status": "source_coordinates_differ_review_before_dem_sampling",
+      "geography_notes": [
+        "MGM web map marker and 2017 academic station reference differ; do not silently choose one for high-resolution DEM extraction."
+      ]
+    },
+    {
+      "feed_staind": "17199",
+      "feed_station_name": "MALATYA",
+      "feed_district_raw": "YESİLYURT",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Malatya",
+      "catalogue_district": "Merkez",
+      "mgm_network_map_marker": {
+        "latitude": 38.3367,
+        "longitude": 38.2173,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Malatya",
+        "latitude": 38.3367,
+        "longitude": 38.2173,
+        "elevation_m": 950,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 0.0,
+      "coordinate_use_status": "two_sources_spatially_consistent_but_sensor_site_still_unverified",
+      "geography_notes": []
+    },
+    {
+      "feed_staind": "LTAO",
+      "feed_station_name": "MALATYA TULGA HAVALİMANI",
+      "feed_district_raw": "MERKEZ",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Malatya Tulga Havalimanı",
+      "catalogue_district": "Merkez",
+      "mgm_network_map_marker": {
+        "latitude": 38.35,
+        "longitude": 38.25,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "official_map_marker_only_pending_sensor_site_confirmation",
+      "geography_notes": [
+        "Airport ARP coordinates/elevation are airport reference data, not proof of the exact meteorological sensor location; keep separate from sensor-site coordinates.",
+        "Airport AIP coordinates/elevation are stored separately and must not replace the MGM station sensor coordinates."
+      ],
+      "airport_reference_data": {
+        "facility": "Malatya/Tulga Airport",
+        "airport_reference_point_latitude": 38.353056,
+        "airport_reference_point_longitude": 38.254444,
+        "airport_elevation_m": 921.11,
+        "source_date": "2019-09-12",
+        "source_title": "Türkiye AIP, LTAO AD 2.2 Aerodrome Geographical and Administrative Data",
+        "source_url": "https://www.dhmi.gov.tr/AIPDocuments/LT_AD_2_LTAO_en.pdf",
+        "important_limit": "Airport reference point and aerodrome elevation; source edition is dated 2019 and is not the exact MGM meteorological sensor mast location."
+      }
+    },
+    {
+      "feed_staind": "18186",
+      "feed_station_name": "PÜTÜRGE",
+      "feed_district_raw": "POTURGE",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Pütürge",
+      "catalogue_district": "Pütürge",
+      "mgm_network_map_marker": {
+        "latitude": 38.2,
+        "longitude": 38.87,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Pütürge",
+        "latitude": 38.1958,
+        "longitude": 38.8742,
+        "elevation_m": 1265,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 594.0,
+      "coordinate_use_status": "source_coordinates_differ_review_before_dem_sampling",
+      "geography_notes": [
+        "MGM web map marker and 2017 academic station reference differ; do not silently choose one for high-resolution DEM extraction."
+      ]
+    },
+    {
+      "feed_staind": "18188",
+      "feed_station_name": "YAZIHAN",
+      "feed_district_raw": "YAZIHAN",
+      "catalogue_record_present": true,
+      "catalogue_station_name": "Yazıhan",
+      "catalogue_district": "Yazıhan",
+      "mgm_network_map_marker": {
+        "latitude": 38.5968,
+        "longitude": 38.1878,
+        "source": "MGM Meteoroloji 13. Bölge Müdürlüğü station-network page map marker",
+        "source_url": "https://elazig.mgm.gov.tr/gozlem-sebekesi.aspx?i=MALATYA",
+        "position_semantics": "official webpage map marker; not independently verified as exact sensor mast or gauge coordinate"
+      },
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Yazıhan",
+        "latitude": 38.6008,
+        "longitude": 38.1794,
+        "elevation_m": 835,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": 854.8,
+      "coordinate_use_status": "source_coordinates_differ_review_before_dem_sampling",
+      "geography_notes": [
+        "MGM web map marker and 2017 academic station reference differ; do not silently choose one for high-resolution DEM extraction."
+      ]
+    },
+    {
+      "feed_staind": "18352",
+      "feed_station_name": "DOĞANYOL",
+      "feed_district_raw": "DOGANYOL",
+      "catalogue_record_present": false,
+      "catalogue_station_name": null,
+      "catalogue_district": null,
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": {
+        "station_name_in_source": "Doğanyol",
+        "latitude": 38.3106,
+        "longitude": 39.0203,
+        "elevation_m": 922,
+        "source_title": "Peyzaj Planlama ve Mekânsal Planlama İlişkisi; Malatya Kenti Örneği",
+        "author": "Oğuz Ateş",
+        "institution": "Düzce Üniversitesi",
+        "source_year": 2017,
+        "table": "Çizelge 2.27 – Meteoroloji istasyonlarının konum bilgisi",
+        "source_url": "https://acikerisim.duzce.edu.tr/server/api/core/bitstreams/4442d91f-84eb-4a92-b50e-32eacba30ce2/content",
+        "status": "historical_secondary_academic_reference; not a current surveyed sensor-position certificate"
+      },
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "historical_academic_reference_only_current_mgm_marker_not_in_directory",
+      "geography_notes": []
+    },
+    {
+      "feed_staind": "18353",
+      "feed_station_name": "MALATYA/KAYISI ARŞ. ENS.",
+      "feed_district_raw": "MERKEZ",
+      "catalogue_record_present": false,
+      "catalogue_station_name": null,
+      "catalogue_district": null,
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "not_located_from_sources_reviewed",
+      "geography_notes": [
+        "Live MGM XML observation exists, but no sufficiently authoritative exact station coordinate/elevation was found in the sources reviewed; values intentionally left null."
+      ]
+    },
+    {
+      "feed_staind": "18767",
+      "feed_station_name": "AKÇADAĞ/HANÇERLİ KÖYÜ",
+      "feed_district_raw": "AKCADAG",
+      "catalogue_record_present": false,
+      "catalogue_station_name": null,
+      "catalogue_district": null,
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "not_located_from_sources_reviewed",
+      "geography_notes": [
+        "Live MGM XML observation exists, but no sufficiently authoritative exact station coordinate/elevation was found in the sources reviewed; values intentionally left null."
+      ]
+    },
+    {
+      "feed_staind": "18770",
+      "feed_station_name": "MALATYA/BEYDAĞI MEVKİ",
+      "feed_district_raw": "MERKEZ",
+      "catalogue_record_present": false,
+      "catalogue_station_name": null,
+      "catalogue_district": null,
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "not_located_from_sources_reviewed",
+      "geography_notes": [
+        "Live MGM XML observation exists, but no sufficiently authoritative exact station coordinate/elevation was found in the sources reviewed; values intentionally left null."
+      ]
+    },
+    {
+      "feed_staind": "19086",
+      "feed_station_name": "ARGUVAN/ÇOBANDERE KÖYÜ",
+      "feed_district_raw": "ARGUVAN",
+      "catalogue_record_present": false,
+      "catalogue_station_name": null,
+      "catalogue_district": null,
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "not_located_from_sources_reviewed",
+      "geography_notes": [
+        "Live MGM XML observation exists, but no sufficiently authoritative exact station coordinate/elevation was found in the sources reviewed; values intentionally left null."
+      ]
+    },
+    {
+      "feed_staind": "19089",
+      "feed_station_name": "DOĞANŞEHİR/KURUCAOVA MEVKİSİ",
+      "feed_district_raw": "DOGANSEHİR",
+      "catalogue_record_present": false,
+      "catalogue_station_name": null,
+      "catalogue_district": null,
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "not_located_from_sources_reviewed",
+      "geography_notes": [
+        "Live MGM XML observation exists, but no sufficiently authoritative exact station coordinate/elevation was found in the sources reviewed; values intentionally left null."
+      ]
+    },
+    {
+      "feed_staind": "19085",
+      "feed_station_name": "DOĞANŞEHİR/SÜRGÜ BELDESİ",
+      "feed_district_raw": "DOGANSEHİR",
+      "catalogue_record_present": false,
+      "catalogue_station_name": null,
+      "catalogue_district": null,
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "not_located_from_sources_reviewed",
+      "geography_notes": [
+        "Live MGM XML observation exists, but no sufficiently authoritative exact station coordinate/elevation was found in the sources reviewed; values intentionally left null."
+      ]
+    },
+    {
+      "feed_staind": "19087",
+      "feed_station_name": "HEKİMHAN/KURŞUNLU BELDESİ",
+      "feed_district_raw": "HEKİMHAN",
+      "catalogue_record_present": false,
+      "catalogue_station_name": null,
+      "catalogue_district": null,
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "not_located_from_sources_reviewed",
+      "geography_notes": [
+        "Live MGM XML observation exists, but no sufficiently authoritative exact station coordinate/elevation was found in the sources reviewed; values intentionally left null."
+      ]
+    },
+    {
+      "feed_staind": "19088",
+      "feed_station_name": "PÜTÜRGE ORMAN SAHASI",
+      "feed_district_raw": "POTURGE",
+      "catalogue_record_present": false,
+      "catalogue_station_name": null,
+      "catalogue_district": null,
+      "mgm_network_map_marker": null,
+      "historical_academic_station_reference": null,
+      "coordinate_discrepancy_m": null,
+      "coordinate_use_status": "not_located_from_sources_reviewed",
+      "geography_notes": [
+        "Live MGM XML observation exists, but no sufficiently authoritative exact station coordinate/elevation was found in the sources reviewed; values intentionally left null."
+      ]
+    }
+  ]
+}
