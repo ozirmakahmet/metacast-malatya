@@ -1641,7 +1641,7 @@ if mode == "Model Kıyaslama Arenası":
     selected_param = st.radio(
         "Kıyaslanacak Meteorolojik Durum:",
         [
-            "💨 Rüzgâr Hamlesi (km/s)",
+            "💨 Rüzgâr Hamlesi (km/sa)",
             "🌡️ Hava Sıcaklığı (°C)",
             "🌧️ Yağış Miktarı (mm)",
             "⏱️ Yüzey Basıncı (hPa)",
@@ -1769,7 +1769,7 @@ if mode == "Model Kıyaslama Arenası":
 
 
     if "Rüzg" in selected_param:
-        param_unit = "km/s"
+        param_unit = "km/sa"
         ref_val = obs_g_ref
         v_mc, v_ec, v_gfs, v_icon = mc_g_now, ec_g_now, gfs_g_now, icon_g_now
     elif "Sıcak" in selected_param:
@@ -1854,7 +1854,6 @@ if mode == "Model Kıyaslama Arenası":
         "başarı yüzdesi veya model sıralaması gösterilmiyor."
     )
 
-    st.stop()
     available_arena_dates = sorted(df_raw["time"].dt.date.unique())
     arena_date_map = {"Tüm 7 Günlük Dönem": None}
     for d in available_arena_dates:
@@ -1876,247 +1875,139 @@ if mode == "Model Kıyaslama Arenası":
     else:
         df_arena = df_raw[df_raw["time"].dt.date == chosen_d_obj].copy().reset_index(drop=True)
 
-    table_records = []
-    win_counts = {"MetaCast": 0, "ECMWF": 0, "GFS": 0, "ICON": 0}
-    gunler = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
+    
+    # ============================================================
+    # METACAST MODEL ARENASI
+    # SAATLİK BAĞIMSIZ MODEL KARŞILAŞTIRMASI
+    # ============================================================
 
-    s_ec_g = get_clean_series(df_arena, "wind_gusts_10m_ecmwf_ifs", 10.0)
-    s_gfs_g = get_clean_series(df_arena, "wind_gusts_10m_gfs_seamless", 10.0, fallback_series=s_ec_g)
-    s_icon_g = get_clean_series(df_arena, "wind_gusts_10m_icon_seamless", 10.0, fallback_series=s_ec_g)
-    s_wdir = get_clean_series(df_arena, "wind_direction_10m_ecmwf_ifs", 0.0)
+    st.markdown("##### ⏱️ Saatlik Detaylı Model Karşılaştırması")
 
-    s_ec_t = get_clean_series(df_arena, "temperature_2m_ecmwf_ifs", 15.0)
-    s_gfs_t = get_clean_series(df_arena, "temperature_2m_gfs_seamless", 15.0, fallback_series=s_ec_t)
-    s_icon_t = get_clean_series(df_arena, "temperature_2m_icon_seamless", 15.0, fallback_series=s_ec_t)
+    all_source_specs = [
+        (
+            "Rüzgâr Hamlesi",
+            {
+                "ECMWF": "wind_gusts_10m_ecmwf_ifs",
+                "GFS": "wind_gusts_10m_gfs_seamless",
+                "ICON": "wind_gusts_10m_icon_seamless",
+            },
+            "km/sa",
+            "Rüzg",
+        ),
+        (
+            "Hava Sıcaklığı",
+            {
+                "ECMWF": "temperature_2m_ecmwf_ifs",
+                "GFS": "temperature_2m_gfs_seamless",
+                "ICON": "temperature_2m_icon_seamless",
+            },
+            "°C",
+            "Sıcak",
+        ),
+        (
+            "Yağış",
+            {
+                "ECMWF": "precipitation_ecmwf_ifs",
+                "GFS": "precipitation_gfs_seamless",
+                "ICON": "precipitation_icon_seamless",
+            },
+            "mm",
+            "Yağış",
+        ),
+        (
+            "Yüzey Basıncı",
+            {
+                "ECMWF": "surface_pressure_ecmwf_ifs",
+                "GFS": "surface_pressure_gfs_seamless",
+                "ICON": "surface_pressure_icon_seamless",
+            },
+            "hPa",
+            "Basınç",
+        ),
+    ]
 
-    s_ec_pr = get_clean_series(df_arena, "precipitation_ecmwf_ifs", 0.0)
-    s_gfs_pr = get_clean_series(df_arena, "precipitation_gfs_seamless", 0.0, fallback_series=s_ec_pr)
-    s_icon_pr = get_clean_series(df_arena, "precipitation_icon_seamless", 0.0, fallback_series=s_ec_pr)
+    if "Bileşik" in selected_param:
+        selected_specs = all_source_specs
 
-    s_ec_p = get_clean_series(df_arena, "surface_pressure_ecmwf_ifs", 1013.25)
-    s_gfs_p = get_clean_series(df_arena, "surface_pressure_gfs_seamless", 1013.25, fallback_series=s_ec_p)
-    s_icon_p = get_clean_series(df_arena, "surface_pressure_icon_seamless", 1013.25, fallback_series=s_ec_p)
-
-    s_c_cover = get_clean_series(df_arena, "cloud_cover_ecmwf_ifs", 20.0, fallback_series=get_clean_series(df_arena, "cloud_cover", 20.0))
-    s_dew_p = get_clean_series(df_arena, "dew_point_2m_ecmwf_ifs", 10.0, fallback_series=(s_ec_t - 4.0))
-
-    logs_df = get_all_logs()
-    past_logs_dict = {}
-    if not logs_df.empty and "timestamp" in logs_df.columns:
-        for _, log_r in logs_df.iloc[::-1].iterrows():
-            ts_str = str(log_r["timestamp"])[:13]
-            past_logs_dict[ts_str] = {
-                "gust": float(log_r["obs_gust"]) if pd.notna(log_r.get("obs_gust")) else None,
-                "temp": float(log_r["obs_temp"]) if pd.notna(log_r.get("obs_temp")) else None,
-            }
-    ltat_24h_hist = fetch_ltat_24h_metar_history()
-    verified_rounds = 0
-    tot_obs_pr, tot_mc_pr, tot_ec_pr, tot_gfs_pr, tot_icon_pr = 0.0, 0.0, 0.0, 0.0, 0.0
-
-    for h_i in range(len(df_arena)):
-        dt_val = df_arena["time"].iloc[h_i]
-        gun_adi = gunler[dt_val.weekday()]
-        row_time_display = f"{dt_val.strftime('%d.%m')} {gun_adi} • {dt_val.strftime('%H:00')}"
-
-        e_g, g_g, i_g = float(s_ec_g.iloc[h_i]), float(s_gfs_g.iloc[h_i]), float(s_icon_g.iloc[h_i])
-        w_dir = float(s_wdir.iloc[h_i])
-        e_t, g_t, i_t = float(s_ec_t.iloc[h_i]), float(s_gfs_t.iloc[h_i]), float(s_icon_t.iloc[h_i])
-        e_pr, g_pr, i_pr = float(s_ec_pr.iloc[h_i]), float(s_gfs_pr.iloc[h_i]), float(s_icon_pr.iloc[h_i])
-        e_p, g_p, i_p = float(s_ec_p.iloc[h_i]), float(s_gfs_p.iloc[h_i]), float(s_icon_p.iloc[h_i])
-        c_cov, d_pt = float(s_c_cover.iloc[h_i]), float(s_dew_p.iloc[h_i])
-
-        g_sorted = sorted([e_g, g_g, i_g])
-        med_g, spread_g = g_sorted[1], g_sorted[2] - g_sorted[0]
-        base_gust_val = (med_g * 0.75) + ((g_sorted[0] + g_sorted[2]) * 0.125) if spread_g > 10.0 else (e_g * 0.40 + i_g * 0.35 + g_g * 0.25)
-        blk = float(calculate_gaussian_blockage(w_dir))
-        drag_k = 1.0 - (drag_coeff * blk) if (blk >= 0.50 and base_gust_val >= 25.0) else 1.0
-        mc_g = round(base_gust_val * drag_k, 1)
-
-        t_sorted = sorted([e_t, g_t, i_t])
-        base_t_val = (t_sorted[1] * 0.70) + ((t_sorted[0] + t_sorted[2]) * 0.15) if (t_sorted[2] - t_sorted[0]) > 3.0 else (e_t * 0.45 + i_t * 0.35 + g_t * 0.20)
-        is_night_h = (dt_val.hour >= 20) or (dt_val.hour <= 7)
-        rad_cooling = (1.6 if is_merkez_arena else 1.1) * (1.0 - c_cov / 100.0) * np.exp(-0.05 * mc_g) if (is_night_h and c_cov <= 35.0 and mc_g <= 15.0) else 0.0
-        mc_t = round(base_t_val - rad_cooling, 1)
-
-        p_sorted = sorted([e_pr, g_pr, i_pr])
-        rain_models_count = sum(1 for p_val in p_sorted if p_val >= 0.1)
-        synoptic_weight = p_sorted[1] if rain_models_count <= 1 else (e_pr * 0.50) + (i_pr * 0.30) + (g_pr * 0.20)
-        dp_dep = max(0.0, mc_t - d_pt)
-        evap_factor = float(np.exp(-0.15 * dp_dep)) if synoptic_weight > 0 else 1.0
-        rain_orography = (1.0 - 0.35 * blk) if blk >= 0.50 else 1.0
-        mc_pr = round(float(synoptic_weight * evap_factor * rain_orography), 1)
-
-        p_sorted_pres = sorted([e_p, g_p, i_p])
-        mc_p = round(p_sorted_pres[1], 1) if (p_sorted_pres[2] - p_sorted_pres[0]) > 2.5 else round((e_p * 0.45 + i_p * 0.35 + g_p * 0.20), 1)
-
-        dt_hour_str = dt_val.strftime("%Y-%m-%d %H")
-        now_hour_str = now_real_dt.strftime("%Y-%m-%d %H")
-
-        h_key_24 = f"{dt_hour_str}:00"
-        if dt_hour_str == now_hour_str and metar["status"] != "offline":
-            act_g = obs_g_ref
-            act_t = obs_t_ref
-            act_pr = obs_precip_now
-            act_p = obs_pres_station
-        elif h_key_24 in ltat_24h_hist:
-            h_obs = ltat_24h_hist[h_key_24]
-            raw_g, raw_t = h_obs["gust"], h_obs["temp"]
-            if is_merkez_arena and (raw_g is not None or raw_t is not None):
-                tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_t, raw_g, 0.0, w_dir, c_cov, dt_val.hour)
-                act_g, act_t = tr_g, tr_t
-            else:
-                act_g, act_t = raw_g, raw_t
-            act_pr = h_obs["precip"]
-            act_p = h_obs["pres"]
-        elif dt_hour_str in past_logs_dict:
-            raw_log_g = past_logs_dict[dt_hour_str]["gust"]
-            raw_log_t = past_logs_dict[dt_hour_str]["temp"]
-            if is_merkez_arena and (raw_log_g is not None or raw_log_t is not None):
-                tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_log_t, raw_log_g, 0.0, w_dir, c_cov, dt_val.hour)
-                act_g, act_t = tr_g, tr_t
-            else:
-                act_g, act_t = raw_log_g, raw_log_t
-            act_pr = None
-            act_p = None
-        else:
-            act_g, act_t, act_pr, act_p = None, None, None, None
-
-        if "Rüzg" in selected_param:
-            is_past = act_g is not None
-        elif "Sıcak" in selected_param:
-            is_past = act_t is not None
-        elif "Yağış" in selected_param:
-            is_past = act_pr is not None
-        elif "Basınç" in selected_param:
-            is_past = act_p is not None
-        else:
-            is_past = (act_g is not None) and (act_t is not None)
-
-        if is_past:
-            verified_rounds += 1
-            if act_pr is not None:
-                tot_obs_pr += act_pr
-                tot_mc_pr += mc_pr
-                tot_ec_pr += e_pr
-                tot_gfs_pr += g_pr
-                tot_icon_pr += i_pr
-
-            if "Rüzg" in selected_param:
-                c_unit = "km/s"
-                c_ref, c_mc, c_ec, c_gfs, c_icon = act_g, mc_g, e_g, g_g, i_g
-            elif "Sıcak" in selected_param:
-                c_unit = "°C"
-                c_ref, c_mc, c_ec, c_gfs, c_icon = act_t, mc_t, e_t, g_t, i_t
-            elif "Yağış" in selected_param:
-                c_unit = "mm"
-                c_ref, c_mc, c_ec, c_gfs, c_icon = act_pr, mc_pr, e_pr, g_pr, i_pr
-            elif "Basınç" in selected_param:
-                c_unit = "hPa"
-                c_ref, c_mc, c_ec, c_gfs, c_icon = act_p, mc_p, e_p, g_p, i_p
-            else:
-                c_unit = "Puan"
-                p_ref = act_p if act_p is not None else mc_p
-                e_mc = abs(mc_g - act_g) + abs(mc_t - act_t) * 3.0 + abs(mc_p - p_ref) * 0.8
-                e_ec = abs(e_g - act_g) + abs(e_t - act_t) * 3.0 + abs(e_p - p_ref) * 0.8
-                e_gf = abs(g_g - act_g) + abs(g_t - act_t) * 3.0 + abs(g_p - p_ref) * 0.8
-                e_ic = abs(i_g - act_g) + abs(i_t - act_t) * 3.0 + abs(i_p - p_ref) * 0.8
-                c_ref = 100.0
-                c_mc = round(max(0.0, 100.0 - e_mc), 1)
-                c_ec = round(max(0.0, 100.0 - e_ec), 1)
-                c_gfs = round(max(0.0, 100.0 - e_gf), 1)
-                c_icon = round(max(0.0, 100.0 - e_ic), 1)
-            if "Bileşik" in selected_param:
-                diffs_row = {"MetaCast": round(100 - c_mc, 1), "ECMWF": round(100 - c_ec, 1), "GFS": round(100 - c_gfs, 1), "ICON": round(100 - c_icon, 1)}
-            else:
-                diffs_row = {"MetaCast": round(abs(c_mc - c_ref), 1), "ECMWF": round(abs(c_ec - c_ref), 1), "GFS": round(abs(c_gfs - c_ref), 1), "ICON": round(abs(c_icon - c_ref), 1)}
-
-            if "Yağış" in selected_param and c_ref == 0.0 and max(c_mc, c_ec, c_gfs, c_icon) <= 0.05:
-                row_winner_txt = "🤝 Konsensüs (Kuru)"
-                for m in win_counts:
-                    win_counts[m] += 0.25
-            else:
-                min_err_val = min(diffs_row.values())
-                tied_models = [m for m, err in diffs_row.items() if abs(err - min_err_val) <= 0.05]
-                share_point = 1.0 / len(tied_models)
-                if len(tied_models) > 1:
-                    row_winner_txt = f"🤝 {' & '.join(tied_models)}"
-                    for m in tied_models:
-                        win_counts[m] += share_point
-                else:
-                    best_model_row = tied_models[0]
-                    win_counts[best_model_row] += 1.0
-                    row_winner_txt = f"🏆 {best_model_row}"
-
-            table_records.append({
-                "Tarih & Saat": row_time_display,
-                f"{ref_label}": f"{c_ref:.1f} {c_unit}",
-                "MetaCast": f"{c_mc:.1f} {c_unit}",
-                "ECMWF": f"{c_ec:.1f} {c_unit}",
-                "GFS": f"{c_gfs:.1f} {c_unit}",
-                "ICON": f"{c_icon:.1f} {c_unit}",
-                "Kazanan": row_winner_txt,
-                "MetaCast Sapması": f"±{diffs_row['MetaCast']:.1f} {c_unit}",
-            })
-        else:
-            unit_future = "km/s" if "Rüzg" in selected_param else ("°C" if "Sıcak" in selected_param else ("mm" if "Yağış" in selected_param else "hPa"))
-            table_records.append({
-                "Tarih & Saat": row_time_display,
-                f"{ref_label}": "⏳ Ölçüm Bekleniyor",
-               "MetaCast": "--" if "Tüm" in selected_param else (f"{mc_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{mc_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{mc_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{mc_p:.1f} {unit_future}"))),
-                "ECMWF": "--" if "Tüm" in selected_param else (f"{e_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{e_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{e_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{e_p:.1f} {unit_future}"))),
-                "GFS": "--" if "Tüm" in selected_param else (f"{g_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{g_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{g_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{g_p:.1f} {unit_future}"))),
-                "ICON": "--" if "Tüm" in selected_param else (f"{i_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{i_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{i_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{i_p:.1f} {unit_future}"))),
-                "Kazanan": "⏳ Henüz Ölçülmedi",
-                "MetaCast Sapması": "--",
-            })
-
-    if "Yağış" in selected_param and verified_rounds > 0:
-        precip_errors = {
-            "MetaCast (Hibrit)": abs(tot_mc_pr - tot_obs_pr),
-            "ECMWF (Avrupa)": abs(tot_ec_pr - tot_obs_pr),
-            "GFS (ABD)": abs(tot_gfs_pr - tot_obs_pr),
-            "ICON (Almanya)": abs(tot_icon_pr - tot_obs_pr),
-        }
-        best_precip_model = min(precip_errors, key=precip_errors.get)
-
-        st.markdown(
-            f"""
-            <div class="benchmark-box" style="border-left: 4px solid #29b6f6;">
-                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;">
-                    <div>
-                        <strong style="color: #29b6f6; font-size: 1.05rem;">🌧️ Toplam Birikim Şampiyonu: {best_precip_model}</strong>
-                        <div style="font-size: 0.88rem; color: #cfd8dc; margin-top: 4px;">
-                            Referans istasyon bu periyotta toplam <strong>{tot_obs_pr:.1f} mm</strong> yağış kaydetti.
-                        </div>
-                    </div>
-                    <div style="font-size: 0.85rem; color: #eceff1; text-align: right;">
-                        MetaCast: <strong>{tot_mc_pr:.1f} mm</strong> (±{precip_errors['MetaCast (Hibrit)']:.1f}) | 
-                        ECMWF: <strong>{tot_ec_pr:.1f} mm</strong> (±{precip_errors['ECMWF (Avrupa)']:.1f})<br>
-                        GFS: <strong>{tot_gfs_pr:.1f} mm</strong> (±{precip_errors['GFS (ABD)']:.1f}) | 
-                        ICON: <strong>{tot_icon_pr:.1f} mm</strong> (±{precip_errors['ICON (Almanya)']:.1f})
-                    </div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        st.info(
+            "Bileşik başarı puanı devre dışıdır. "
+            "Dört meteorolojik değişken ayrı ayrı gösterilmektedir. "
+            "Ortalama, ağırlıklı puan veya model sıralaması üretilmez."
         )
 
-    c1, c2, c3, c4 = st.columns(4)
-    if verified_rounds > 0:
-        c1.metric("MetaCast Başarısı", f"%{win_counts['MetaCast']/verified_rounds*100:.1f}")
-        c1.caption(f"{verified_rounds} saatte {win_counts['MetaCast']:.1f} puan")
-        c2.metric("ECMWF", f"%{win_counts['ECMWF']/verified_rounds*100:.1f}")
-        c3.metric("GFS", f"%{win_counts['GFS']/verified_rounds*100:.1f}")
-        c4.metric("ICON", f"%{win_counts['ICON']/verified_rounds*100:.1f}")
     else:
-        c1.metric("MetaCast", "Gelecek Tarih")
-        c1.caption("Yer ölçümü bekleniyor")
-        c2.metric("ECMWF", "--")
-        c3.metric("GFS", "--")
-        c4.metric("ICON", "--")
+        selected_specs = [
+            spec
+            for spec in all_source_specs
+            if spec[3] in selected_param
+        ]
 
-    st.markdown("##### ⏱️ Saatlik Detaylı Kıyaslama Tablosu")
-    st.dataframe(pd.DataFrame(table_records), use_container_width=True, height=300)
+    def arena_display_value(row, column_name, unit):
+        if column_name not in row.index:
+            return "Veri yok"
+
+        value = pd.to_numeric(
+            row[column_name],
+            errors="coerce"
+        )
+
+        if pd.isna(value) or not np.isfinite(float(value)):
+            return "Veri yok"
+
+        return f"{float(value):.1f} {unit}"
+
+    table_records = []
+
+    for _, row in df_arena.iterrows():
+
+        dt_val = pd.to_datetime(
+            row["time"],
+            errors="coerce"
+        )
+
+        if pd.isna(dt_val):
+            continue
+
+        record = {
+            "Tarih & Saat": dt_val.strftime("%d.%m.%Y %H:%M"),
+            "MetaCast": "Bağımsız tahmin henüz hazır değil",
+        }
+
+        for parameter_name, source_columns, unit, _ in selected_specs:
+
+            for model_name, column_name in source_columns.items():
+
+                record[
+                    f"{parameter_name} · {model_name}"
+                ] = arena_display_value(
+                    row,
+                    column_name,
+                    unit
+                )
+
+        record["Başarı / Sıralama"] = "Hesaplanmıyor"
+
+        table_records.append(record)
+
+    st.caption(
+        "ECMWF, GFS ve ICON değerleri kendi kaynaklarından "
+        "bağımsız alınmaktadır. Eksik değerler başka modellerle "
+        "doldurulmaz. Bu tablo tahmin değerlerini gösterir; "
+        "doğrulanmış başarı karşılaştırması değildir."
+    )
+
+    if table_records:
+        st.dataframe(
+            pd.DataFrame(table_records),
+            use_container_width=True,
+            height=420,
+            hide_index=True
+        )
+    else:
+        st.warning(
+            "Seçilen tarih aralığında görüntülenecek model verisi bulunamadı."
+        )
+
     st.stop()
 
 # ==============================================================================
