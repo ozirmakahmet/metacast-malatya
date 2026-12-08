@@ -3623,7 +3623,10 @@ else:
         upcoming_p = any(p > 0.05 for p in api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else False
     
         
+        
+        
         rv_echo = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon))
+
         radar_status = rv_echo.get("status", "unknown")
         radar_result_verified = radar_status in ("echo_detected", "no_echo")
 
@@ -3633,19 +3636,31 @@ else:
             or upcoming_p
         )
 
+        # RADAR DURUMU VE TAHMİN UYUM KONTROLÜ
         if radar_status == "echo_detected":
             st.info(
                 f"📡 **RainViewer Radar Tespiti:** {rv_echo['summary']} "
                 f"(Kapsama oranı: %{rv_echo.get('echo_area_percent', 0)})"
             )
+
+        elif radar_status == "no_echo" and has_active_radar_echo:
+            st.warning(
+                "Radar görüntüsünde incelenen alanda eko saptanmadı. "
+                "Ancak saatlik tahmin verilerinde yağış sinyali mevcut. "
+                "Radar ve tahmin verileri arasında farklılık bulunuyor."
+            )
+
         elif not radar_result_verified and has_active_radar_echo:
             st.warning(
                 "📡 **Radar sonucu doğrulanamadı.** "
                 f"{rv_echo.get('summary', 'RainViewer verisi alınamadı.')} "
-                "Yağış sinyali tahmin verisinden geliyor; radar tarafından doğrulanmış değildir."
+                "Yağış sinyali tahmin verisinden geliyor; "
+                "radar tarafından doğrulanmış değildir."
             )
 
-        if not has_active_radar_echo and rv_echo.get("status") == "no_echo":
+        # RADAR TEMİZLİK VE VERİ GÜVENİLİRLİK KONTROLÜ
+        if not has_active_radar_echo and radar_status == "no_echo":
+
             st.markdown(
                 """
                 <div class="benchmark-box" style="border-left: 4px solid #22c55e; margin-top: 6px;">
@@ -3663,6 +3678,7 @@ else:
             )
 
         elif not has_active_radar_echo:
+
             st.warning(
                 "Radar verisi alınamadı veya kapsama yetersiz. "
                 "Bu nedenle radar temiz sonucu üretilemez. "
@@ -3670,25 +3686,11 @@ else:
             )
 
         else:
-            cur_cape = float(cape_series.iloc[cur_idx_radar]) if not cape_series.empty else 0.0
-            upcoming_max_p = max(api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else current_p
-            effective_p = max(current_p, upcoming_max_p)
-            st.info(
-                "Saatlik tahmin girdilerinde belirgin yağış sinyali bulunmuyor; "
-                "ancak radar sonucu doğrulanamadığı için bölge 'radar temiz' "
-                "olarak sınıflandırılamaz."
-            )
-                elif not has_active_radar_echo:
-            st.warning(
-                "Radar verisi alınamadı veya kapsama yetersiz. "
-                "Bu nedenle radar temiz sonucu üretilemez. "
-                f"Radar durumu: {rv_echo.get('summary', 'Bilinmiyor')}"
-            )
-        else:
 
             cur_cape = float(cape_series.iloc[cur_idx_radar]) if not cape_series.empty else 0.0
             upcoming_max_p = max(api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else current_p
             effective_p = max(current_p, upcoming_max_p)
+
     
             if cur_wind_spd < 9.0:
                 traj_title = "⚠️ DURAĞAN KÜTLE: Yerel Çanak İçi Hapsolma Riski"
