@@ -3661,11 +3661,17 @@ else:
                 """,
                 unsafe_allow_html=True,
             )
-        elif not has_active_radar_echo:
+        if not has_active_radar_echo and rv_echo.get("status") == "no_echo":
             st.info(
                 "Saatlik tahmin girdilerinde belirgin yağış sinyali bulunmuyor; "
                 "ancak radar sonucu doğrulanamadığı için bölge 'radar temiz' "
                 "olarak sınıflandırılamaz."
+            )
+                elif not has_active_radar_echo:
+            st.warning(
+                "Radar verisi alınamadı veya kapsama yetersiz. "
+                "Bu nedenle radar temiz sonucu üretilemez. "
+                f"Radar durumu: {rv_echo.get('summary', 'Bilinmiyor')}"
             )
         else:
 
