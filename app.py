@@ -1839,7 +1839,22 @@ if mode == "Model Kıyaslama Arenası":
                 "Gösterilen farklar yalnızca anlık değerleri yan yana sunar. Tahmin saati ile gözlem saati "
                 "tam eşleştirilip geçmiş dönemlerde doğrulanana kadar model başarısı veya liderliği olarak yorumlanmamalıdır."
             )
+        # METAСAST BAĞIMSIZ TAHMİN MOTORU HENÜZ HAZIR DEĞİL.
+    # Sentetik tarihsel tahmin ve başarı puanı üretilmesi engelleniyor.
 
+    st.info(
+        "MetaCast'ın bağımsız tarihsel tahmin motoru henüz "
+        "hazırlanmadığı için geçmiş başarı karnesi geçici olarak "
+        "devre dışıdır. ECMWF, GFS ve ICON kendi verileriyle "
+        "ayrı ayrı görüntülenebilir."
+    )
+
+    st.warning(
+        "Geçmiş dönem için doğrulanmamış MetaCast tahmini, "
+        "başarı yüzdesi veya model sıralaması gösterilmiyor."
+    )
+
+    st.stop()
     available_arena_dates = sorted(df_raw["time"].dt.date.unique())
     arena_date_map = {"Tüm 7 Günlük Dönem": None}
     for d in available_arena_dates:
