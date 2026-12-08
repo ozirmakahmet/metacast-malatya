@@ -1840,173 +1840,184 @@ if mode == "Model Kıyaslama Arenası":
                 "tam eşleştirilip geçmiş dönemlerde doğrulanana kadar model başarısı veya liderliği olarak yorumlanmamalıdır."
             )
         # METAСAST BAĞIMSIZ TAHMİN MOTORU HENÜZ HAZIR DEĞİL.
-    # Sentetik tarihsel tahmin ve başarı puanı üretilmesi engelleniyor.
+    # ============================================================
+    # MODEL ARENASI - ÖNCEKİ GÖRÜNÜMÜN KORUNMASI
+    # Model tahminleri ayrı gösterilir; doğrulanmamış MetaCast skoru üretilmez.
+    # ============================================================
 
-    st.info(
-        "MetaCast'ın bağımsız tarihsel tahmin motoru henüz "
-        "hazırlanmadığı için geçmiş başarı karnesi geçici olarak "
-        "devre dışıdır. ECMWF, GFS ve ICON kendi verileriyle "
-        "ayrı ayrı görüntülenebilir."
-    )
-
-    st.warning(
-        "Geçmiş dönem için doğrulanmamış MetaCast tahmini, "
-        "başarı yüzdesi veya model sıralaması gösterilmiyor."
-    )
-
-    available_arena_dates = sorted(df_raw["time"].dt.date.unique())
+    available_arena_dates = sorted(pd.to_datetime(df_raw["time"]).dt.date.unique())
     arena_date_map = {"Tüm 7 Günlük Dönem": None}
     for d in available_arena_dates:
         lbl = f"📍 Bugün ({d.strftime('%d.%m.%Y')})" if d == today_date else d.strftime("%d.%m.%Y")
         arena_date_map[lbl] = d
 
     date_options = list(arena_date_map.keys())
-    default_arena_idx = next((i for i, k in enumerate(date_options) if arena_date_map[k] == today_date), 0)
+    default_arena_idx = next(
+        (i for i, key in enumerate(date_options) if arena_date_map[key] == today_date),
+        0,
+    )
 
     col_filter_title, col_filter_select = st.columns([1.5, 2.5])
     with col_filter_title:
         st.markdown("##### 📊 Model Karşılaştırma Karnesi")
     with col_filter_select:
-        selected_date_filter = st.selectbox("Günü Filtreleyin:", options=date_options, index=default_arena_idx, label_visibility="collapsed")
+        selected_date_filter = st.selectbox(
+            "Günü Filtreleyin:",
+            options=date_options,
+            index=default_arena_idx,
+            label_visibility="collapsed",
+        )
 
     chosen_d_obj = arena_date_map[selected_date_filter]
     if chosen_d_obj is None:
         df_arena = df_raw.copy().reset_index(drop=True)
     else:
-        df_arena = df_raw[df_raw["time"].dt.date == chosen_d_obj].copy().reset_index(drop=True)
+        df_arena = df_raw[pd.to_datetime(df_raw["time"]).dt.date == chosen_d_obj].copy().reset_index(drop=True)
 
-    
-    # ============================================================
-    # METACAST MODEL ARENASI
-    # SAATLİK BAĞIMSIZ MODEL KARŞILAŞTIRMASI
-    # ============================================================
-
-    st.markdown("##### ⏱️ Saatlik Detaylı Model Karşılaştırması")
-
-    all_source_specs = [
-        (
-            "Rüzgâr Hamlesi",
-            {
-                "ECMWF": "wind_gusts_10m_ecmwf_ifs",
-                "GFS": "wind_gusts_10m_gfs_seamless",
-                "ICON": "wind_gusts_10m_icon_seamless",
-            },
-            "km/sa",
-            "Rüzg",
-        ),
-        (
-            "Hava Sıcaklığı",
-            {
-                "ECMWF": "temperature_2m_ecmwf_ifs",
-                "GFS": "temperature_2m_gfs_seamless",
-                "ICON": "temperature_2m_icon_seamless",
-            },
-            "°C",
-            "Sıcak",
-        ),
-        (
-            "Yağış",
-            {
-                "ECMWF": "precipitation_ecmwf_ifs",
-                "GFS": "precipitation_gfs_seamless",
-                "ICON": "precipitation_icon_seamless",
-            },
-            "mm",
-            "Yağış",
-        ),
-        (
-            "Yüzey Basıncı",
-            {
-                "ECMWF": "surface_pressure_ecmwf_ifs",
-                "GFS": "surface_pressure_gfs_seamless",
-                "ICON": "surface_pressure_icon_seamless",
-            },
-            "hPa",
-            "Basınç",
-        ),
-    ]
+    # Eski arayüzdeki dört başarı kartını koruyoruz.
+    # Gerçek geçmiş forecast-run arşiviyle eşleştirme kurulana kadar sahte yüzde yok.
+    st.markdown("##### 🏆 Model Başarı Karnesi")
+    score_cols = st.columns(4)
+    score_cols[0].metric("MetaCast Başarısı", "--")
+    score_cols[0].caption("Bağımsız tahmin arşivi bekleniyor")
+    score_cols[1].metric("ECMWF", "--")
+    score_cols[1].caption("Geçmiş çalışma arşivi gerekli")
+    score_cols[2].metric("GFS", "--")
+    score_cols[2].caption("Geçmiş çalışma arşivi gerekli")
+    score_cols[3].metric("ICON", "--")
+    score_cols[3].caption("Geçmiş çalışma arşivi gerekli")
 
     if "Bileşik" in selected_param:
-        selected_specs = all_source_specs
-
         st.info(
-            "Bileşik başarı puanı devre dışıdır. "
-            "Dört meteorolojik değişken ayrı ayrı gösterilmektedir. "
-            "Ortalama, ağırlıklı puan veya model sıralaması üretilmez."
+            "Bileşik başarı puanı şimdilik devre dışı. Parametreleri birleştiren ağırlıklar "
+            "bağımsız gözlem verisiyle doğrulanmadan puan veya sıralama üretilmeyecek. "
+            "Aşağıdaki tabloda meteorolojik değişkenler ayrı ayrı gösterilir."
         )
-
-    else:
         selected_specs = [
-            spec
-            for spec in all_source_specs
-            if spec[3] in selected_param
+            ("Rüzgâr Hamlesi", "wind_gusts_10m", "km/sa"),
+            ("Sıcaklık", "temperature_2m", "°C"),
+            ("Yağış", "precipitation", "mm"),
+            ("Yüzey Basıncı", "surface_pressure", "hPa"),
         ]
+    elif "Rüzg" in selected_param:
+        selected_specs = [("Rüzgâr Hamlesi", "wind_gusts_10m", "km/sa")]
+    elif "Sıcak" in selected_param:
+        selected_specs = [("Sıcaklık", "temperature_2m", "°C")]
+    elif "Yağış" in selected_param:
+        selected_specs = [("Yağış", "precipitation", "mm")]
+    else:
+        selected_specs = [("Yüzey Basıncı", "surface_pressure", "hPa")]
 
-    def arena_display_value(row, column_name, unit):
+    source_suffixes = {
+        "ECMWF": "ecmwf_ifs",
+        "GFS": "gfs_seamless",
+        "ICON": "icon_seamless",
+    }
+
+    def _arena_row_value(row, column_name):
         if column_name not in row.index:
-            return "Veri yok"
-
-        value = pd.to_numeric(
-            row[column_name],
-            errors="coerce"
-        )
-
+            return None
+        value = pd.to_numeric(row[column_name], errors="coerce")
         if pd.isna(value) or not np.isfinite(float(value)):
-            return "Veri yok"
+            return None
+        return float(value)
 
-        return f"{float(value):.1f} {unit}"
+    def _arena_fmt(value, unit):
+        return f"{value:.1f} {unit}" if value is not None else "Veri yok"
+
+    # Son 24 saatlik Erhaç METAR geçmişi; nicel olmayan alanlar skorlamaya sokulmaz.
+    ltat_history = fetch_ltat_24h_metar_history()
+    current_metar_hour = None
+    if metar.get("status") != "offline" and metar.get("time"):
+        parsed_metar_time = pd.to_datetime(metar.get("time"), utc=True, errors="coerce")
+        if pd.notna(parsed_metar_time):
+            current_metar_hour = parsed_metar_time.tz_convert(TR_TZ).tz_localize(None).floor("h")
+
+    st.markdown("##### ⏱️ Saatlik Detaylı Kıyaslama Tablosu")
+    st.caption(
+        "ECMWF, GFS ve ICON ayrı kaynak değerleriyle gösterilir. Geçmiş tahmin başlangıç/çevrim arşivi henüz "
+        "bu tabloya bağlanmadığından başarı yüzdesi ve kazanan hesaplanmaz. Erhaç METAR yağış kodu saatlik mm "
+        "miktarı değildir; METAR QNH değeri de yüzey basıncıyla aynı değişken değildir."
+    )
 
     table_records = []
-
     for _, row in df_arena.iterrows():
-
-        dt_val = pd.to_datetime(
-            row["time"],
-            errors="coerce"
-        )
-
+        dt_val = pd.to_datetime(row.get("time"), errors="coerce")
         if pd.isna(dt_val):
             continue
 
+        hour_key = dt_val.strftime("%Y-%m-%d %H:00")
+        hist_obs = ltat_history.get(hour_key)
+        is_current_metar_hour = current_metar_hour is not None and dt_val == current_metar_hour
+
+        # Erhaç gözlemi: yalnızca doğrudan mevcut olan ölçümü göster.
+        if "Rüzg" in selected_param:
+            obs_value = metar.get("gust_kmh") if is_current_metar_hour else (hist_obs.get("gust") if hist_obs else None)
+            obs_display = _arena_fmt(obs_value, "km/sa")
+            if is_merkez_arena:
+                obs_display += " (Erhaç ham ölçümü)"
+        elif "Sıcak" in selected_param:
+            obs_value = metar.get("temp_c") if is_current_metar_hour else (hist_obs.get("temp") if hist_obs else None)
+            obs_display = _arena_fmt(obs_value, "°C")
+            if is_merkez_arena:
+                obs_display += " (Erhaç ham ölçümü)"
+        elif "Yağış" in selected_param:
+            if is_current_metar_hour:
+                has_wx = bool(metar.get("is_rain") or metar.get("is_snow") or metar.get("is_hail"))
+                obs_display = "METAR hadise kodu var; mm ölçümü yok" if has_wx else "METAR'da hadise kodu yok; mm ölçümü yok"
+            elif hist_obs is not None:
+                obs_display = (
+                    "METAR hadise kodu var; mm ölçümü yok"
+                    if hist_obs.get("precip") is None
+                    else "METAR'da hadise kodu yok; mm ölçümü yok"
+                )
+            else:
+                obs_display = "Gözlem kaydı yok"
+        elif "Basınç" in selected_param:
+            obs_qnh = metar.get("altim_hpa") if is_current_metar_hour else (hist_obs.get("pres") if hist_obs else None)
+            obs_display = f"QNH {obs_qnh:.1f} hPa" if obs_qnh is not None else "QNH gözlemi yok"
+        else:
+            obs_display = "Tek değişken seçin"
+
         record = {
             "Tarih & Saat": dt_val.strftime("%d.%m.%Y %H:%M"),
-            "MetaCast": "Bağımsız tahmin henüz hazır değil",
+            "Erhaç (LTAT) Ölçümü": obs_display,
+            "MetaCast": "-- (bağımsız tahmin arşivi yok)",
         }
 
-        for parameter_name, source_columns, unit, _ in selected_specs:
+        for parameter_name, variable_name, unit in selected_specs:
+            for model_name, suffix in source_suffixes.items():
+                column_name = f"{variable_name}_{suffix}"
+                model_value = _arena_row_value(row, column_name)
+                col_label = model_name if len(selected_specs) == 1 else f"{parameter_name} · {model_name}"
+                record[col_label] = _arena_fmt(model_value, unit)
 
-            for model_name, column_name in source_columns.items():
+        if dt_val > now_hour_floor:
+            row_status = "⏳ Ölçüm bekleniyor"
+        elif hist_obs is not None or is_current_metar_hour:
+            row_status = "Gözlem var; geçmiş tahmin çevrimi eşleştirmesi gerekli"
+        else:
+            row_status = "Erhaç METAR arşivinde gözlem yok"
 
-                record[
-                    f"{parameter_name} · {model_name}"
-                ] = arena_display_value(
-                    row,
-                    column_name,
-                    unit
-                )
-
-        record["Başarı / Sıralama"] = "Hesaplanmıyor"
-
+        record["Kazanan / Durum"] = row_status
+        record["MetaCast Sapması"] = "--"
         table_records.append(record)
-
-    st.caption(
-        "ECMWF, GFS ve ICON değerleri kendi kaynaklarından "
-        "bağımsız alınmaktadır. Eksik değerler başka modellerle "
-        "doldurulmaz. Bu tablo tahmin değerlerini gösterir; "
-        "doğrulanmış başarı karşılaştırması değildir."
-    )
 
     if table_records:
         st.dataframe(
             pd.DataFrame(table_records),
             use_container_width=True,
             height=420,
-            hide_index=True
+            hide_index=True,
         )
     else:
-        st.warning(
-            "Seçilen tarih aralığında görüntülenecek model verisi bulunamadı."
-        )
+        st.warning("Seçilen tarih aralığında görüntülenecek saatlik veri bulunamadı.")
+
+    st.info(
+        "Önceki Model Arenası görünümü geri yüklendi: anlık beşli gösterim, tarih filtresi, başarı kartları "
+        "ve saatlik kıyaslama tablosu korunuyor. Bilimsel olarak doğrulanmış tahmin-run eşleştirmesi yapılana "
+        "kadar skor kartları boş bırakılır; yapay MetaCast tahmini veya kazanan üretilmez."
+    )
 
     st.stop()
 
