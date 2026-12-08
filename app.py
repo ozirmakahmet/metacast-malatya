@@ -2648,43 +2648,208 @@ else:
             df["wind_gusts_10m_gfs_seamless"] = 22.0
             df["wind_gusts_10m_icon_seamless"] = 23.0
     
-    ecmwf = get_clean_series(df, "wind_gusts_10m_ecmwf_ifs", 10.0)
-    gfs = get_clean_series(df, "wind_gusts_10m_gfs_seamless", 10.0, fallback_series=ecmwf)
-    icon_gusts = get_clean_series(df, "wind_gusts_10m_icon_seamless", 10.0, fallback_series=ecmwf)
     
-    gust_mean = (ecmwf + gfs + icon_gusts) / 3.0
-    gust_std = np.std([ecmwf.values, gfs.values, icon_gusts.values], axis=0)
-    
+    # MODELLERİN GERÇEK VERİLERİNİ AL
+    # Eksik model verileri başka bir modelin verisiyle doldurulmaz.
+
+    def get_actual_model_series(df_source, column_name):
+        if column_name not in df_source.columns:
+            return pd.Series(np.nan, index=df_source.index, dtype=float)
+
+        series = pd.to_numeric(df_source[column_name], errors="coerce")
+        return series.replace([np.inf, -np.inf], np.nan).astype(float)
+
+    def check_model_availability(model_stack, parameter_name):
+        model_count = np.isfinite(model_stack).sum(axis=0)
+        missing_mask = model_count == 0
+
+        if missing_mask.any():
+            missing_hours = (
+                df.loc[missing_mask, "time"]
+                .dt.strftime("%H:%M")
+                .tolist()
+            )
+            shown_hours = ", ".join(missing_hours[:6])
+
+            if len(missing_hours) > 6:
+                shown_hours += f" (+{len(missing_hours) - 6} saat daha)"
+
+            st.error(
+                f"{parameter_name}: {shown_hours} saatlerinde "
+                "hiçbir modelden geçerli veri alınamadı. "
+                "Eksik veri tahmini değerle doldurulmadı; "
+                "güvenilir hesaplama durduruldu."
+            )
+            st.stop()
+
+        return model_count
+
+    # 1. RÜZGÂR HAMLESİ ENSEMBLE HESABI
+
+    ecmwf = get_actual_model_series(df, "wind_gusts_10m_ecmwf_ifs")
+    gfs = get_actual_model_series(df, "wind_gusts_10m_gfs_seamless")
+    icon_gusts = get_actual_model_series(df, "wind_gusts_10m_icon_seamless")
+
+    gust_stack = np.vstack([
+        ecmwf.to_numpy(dtype=float),
+        gfs.to_numpy(dtype=float),
+        icon_gusts.to_numpy(dtype=float),
+    ])
+
+    gust_count = check_model_availability(
+        gust_stack, "Rüzgâr hamlesi"
+    )
+
+    gust_mean = pd.Series(
+        np.nanmean(gust_stack, axis=0),
+        index=df.index,
+        dtype=float,
+    )
+
+    gust_std_values = np.nanstd(gust_stack, axis=0)
+    gust_std_values[gust_count < 2] = np.nan
+
+    gust_std = pd.Series(
+        gust_std_values,
+        index=df.index,
+        dtype=float,
+    )
+
     peak_idx = int(np.argmax(gust_mean.values))
     peak_time = df["time"].iloc[peak_idx].strftime("%H:00")
     peak_gust = float(gust_mean.iloc[peak_idx])
-    wind_dir_series = get_clean_series(df, "wind_direction_10m_ecmwf_ifs", 0.0)
+
+    wind_dir_series = get_clean_series(
+        df, "wind_direction_10m_ecmwf_ifs", 0.0
+    )
+
     live_wind_deg = float(wind_dir_series.iloc[peak_idx])
-    
-    pressure_series = get_clean_series(df, "surface_pressure_ecmwf_ifs", 1013.25)
+
+    pressure_series = get_clean_series(
+        df, "surface_pressure_ecmwf_ifs", 1013.25
+    )
+
     pressure_diff = pressure_series.diff(periods=3).fillna(0)
     mountain_blockage = calculate_gaussian_blockage(wind_dir_series)
-    
-    w_speed_series = get_clean_series(df, "wind_speed_10m_ecmwf_ifs", 5.0)
-    gust_factor = (gust_mean / (w_speed_series + 1e-5)).clip(1.0, 5.0)
-    
-    t_ec = get_clean_series(df, "temperature_2m_ecmwf_ifs", 15.0)
-    t_gfs = get_clean_series(df, "temperature_2m_gfs_seamless", 15.0, fallback_series=t_ec)
-    t_icon = get_clean_series(df, "temperature_2m_icon_seamless", 15.0, fallback_series=t_ec)
-    t_stack = np.vstack([t_ec.values, t_gfs.values, t_icon.values])
-    t_med = np.median(t_stack, axis=0)
-    t_mean = np.mean(t_stack, axis=0)
-    t_spr = np.ptp(t_stack, axis=0)
-    raw_temp_s = pd.Series(np.where(t_spr > 3.0, 0.70 * t_med + 0.30 * t_mean, t_mean), index=df.index)
 
-    p_ec = get_clean_series(df, "precipitation_ecmwf_ifs", 0.0)
-    p_gfs = get_clean_series(df, "precipitation_gfs_seamless", 0.0, fallback_series=p_ec)
-    p_icon = get_clean_series(df, "precipitation_icon_seamless", 0.0, fallback_series=p_ec)
-    p_stack = np.vstack([p_ec.values, p_gfs.values, p_icon.values])
-    p_med = np.median(p_stack, axis=0)
-    p_mean = np.mean(p_stack, axis=0)
-    rain_cnt = np.sum(p_stack >= 0.1, axis=0)
-    raw_precip_s = pd.Series(np.where(rain_cnt <= 1, p_med, 0.60 * p_med + 0.40 * p_mean), index=df.index)
+    w_speed_series = get_clean_series(
+        df, "wind_speed_10m_ecmwf_ifs", 5.0
+    )
+
+    gust_factor = (
+        gust_mean / (w_speed_series + 1e-5)
+    ).clip(1.0, 5.0)
+
+    # 2. SICAKLIK ENSEMBLE HESABI
+
+    t_ec = get_actual_model_series(
+        df, "temperature_2m_ecmwf_ifs"
+    )
+    t_gfs = get_actual_model_series(
+        df, "temperature_2m_gfs_seamless"
+    )
+    t_icon = get_actual_model_series(
+        df, "temperature_2m_icon_seamless"
+    )
+
+    t_stack = np.vstack([
+        t_ec.to_numpy(dtype=float),
+        t_gfs.to_numpy(dtype=float),
+        t_icon.to_numpy(dtype=float),
+    ])
+
+    t_count = check_model_availability(
+        t_stack, "Sıcaklık"
+    )
+
+    t_med = np.nanmedian(t_stack, axis=0)
+    t_mean = np.nanmean(t_stack, axis=0)
+
+    t_spr = (
+        np.nanmax(t_stack, axis=0)
+        - np.nanmin(t_stack, axis=0)
+    )
+
+    # Tek model varsa modeller arası yayılım hesaplanamaz.
+    t_spr[t_count < 2] = np.nan
+
+    raw_temp_s = pd.Series(
+        np.where(
+            t_spr > 3.0,
+            0.70 * t_med + 0.30 * t_mean,
+            t_mean,
+        ),
+        index=df.index,
+        dtype=float,
+    )
+
+    # 3. YAĞIŞ ENSEMBLE HESABI
+
+    p_ec = get_actual_model_series(
+        df, "precipitation_ecmwf_ifs"
+    )
+    p_gfs = get_actual_model_series(
+        df, "precipitation_gfs_seamless"
+    )
+    p_icon = get_actual_model_series(
+        df, "precipitation_icon_seamless"
+    )
+
+    p_stack = np.vstack([
+        p_ec.to_numpy(dtype=float),
+        p_gfs.to_numpy(dtype=float),
+        p_icon.to_numpy(dtype=float),
+    ])
+
+    p_count = check_model_availability(
+        p_stack, "Yağış"
+    )
+
+    p_med = np.nanmedian(p_stack, axis=0)
+    p_mean = np.nanmean(p_stack, axis=0)
+
+    rain_cnt = np.sum(
+        np.isfinite(p_stack) & (p_stack >= 0.1),
+        axis=0,
+    )
+
+    raw_precip_s = pd.Series(
+        np.where(
+            rain_cnt <= 1,
+            p_med,
+            0.60 * p_med + 0.40 * p_mean,
+        ),
+        index=df.index,
+        dtype=float,
+    )
+
+    # 4. MODEL VERİ KALİTESİ BİLGİSİ
+
+    coverage_details = []
+
+    for parameter_name, model_count in [
+        ("Rüzgâr", gust_count),
+        ("Sıcaklık", t_count),
+        ("Yağış", p_count),
+    ]:
+        incomplete_hours = int(
+            np.count_nonzero(model_count < 3)
+        )
+
+        if incomplete_hours:
+            coverage_details.append(
+                f"{parameter_name}: {incomplete_hours} saat"
+            )
+
+    if coverage_details:
+        st.warning(
+            "Üç modelin tümü her saatte veri sağlamıyor. "
+            "Eksik modeller başka modellerin verileriyle "
+            "doldurulmadı. Hesaplamalarda yalnızca gerçekten "
+            "mevcut model verileri kullanıldı. "
+            + " | ".join(coverage_details)
+        )
+
     cloud_cover = get_clean_series(df, "cloud_cover_ecmwf_ifs", 20.0, fallback_series=get_clean_series(df, "cloud_cover", 20.0))
     cape_series = get_clean_series(df, "cape", 0.0)
     dew_point_series = get_clean_series(df, "dew_point_2m_ecmwf_ifs", 10.0, fallback_series=(raw_temp_s - 4.0))
