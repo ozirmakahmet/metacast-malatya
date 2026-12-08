@@ -3622,31 +3622,53 @@ else:
         current_c = float(cloud_cover.iloc[cur_idx_radar])
         upcoming_p = any(p > 0.05 for p in api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else False
     
+        
         rv_echo = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon))
-        if rv_echo.get("status") == "echo_detected":
-            st.info(f"📡 **RainViewer Gerçek Radar Tespiti:** {rv_echo['summary']} (Kapsama oranı: %{rv_echo.get('echo_area_percent', 0)})")
-        elif rv_echo.get("status") in ("no_coverage", "insufficient_coverage"):
-            st.caption(f"ℹ️ {rv_echo['summary']}")
+        radar_status = rv_echo.get("status", "unknown")
+        radar_result_verified = radar_status in ("echo_detected", "no_echo")
 
-        has_active_radar_echo = bool(rv_echo.get("active")) or (current_p > 0.05) or upcoming_p
-    
-        if not has_active_radar_echo:
+        has_active_radar_echo = (
+            bool(rv_echo.get("active"))
+            or (current_p > 0.05)
+            or upcoming_p
+        )
+
+        if radar_status == "echo_detected":
+            st.info(
+                f"📡 **RainViewer Radar Tespiti:** {rv_echo['summary']} "
+                f"(Kapsama oranı: %{rv_echo.get('echo_area_percent', 0)})"
+            )
+        elif not radar_result_verified and has_active_radar_echo:
+            st.warning(
+                "📡 **Radar sonucu doğrulanamadı.** "
+                f"{rv_echo.get('summary', 'RainViewer verisi alınamadı.')} "
+                "Yağış sinyali tahmin verisinden geliyor; radar tarafından doğrulanmış değildir."
+            )
+
+        if not has_active_radar_echo and radar_status == "no_echo":
             st.markdown(
                 """
                 <div class="benchmark-box" style="border-left: 4px solid #22c55e; margin-top: 6px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
-                        <strong style="color: #4ade80; font-size: 0.95rem;">🟢 RADAR YANKISI TEMİZ: Bölge Genelinde Aktif Kütle Saptanmadı</strong>
-                        <span style="background: rgba(34, 197, 94, 0.15); border: 1px solid #22c55e; color: #22c55e; font-weight: 800; font-size: 0.76rem; padding: 2px 8px; border-radius: 4px;">Durum: Sakin / Açık</span>
+                        <strong style="color: #4ade80; font-size: 0.95rem;">🟢 İNCELENEN RADAR ALANINDA EKO SAPTANMADI</strong>
+                        <span style="background: rgba(34, 197, 94, 0.15); border: 1px solid #22c55e; color: #22c55e; font-weight: 800; font-size: 0.76rem; padding: 2px 8px; border-radius: 4px;">Durum: İncelenen alanda eko yok</span>
                     </div>
                     <div style="font-size: 0.86rem; line-height: 1.5; color: #cbd5e1;">
-- <strong>Yansıtırlık Eşiği:</strong> Malatya havzası ve çevre menzilde (0-60 km) 15 dBZ üzeri konvektif yağış hücresi bulunmamaktadır.<br>
-- <strong>Nowcast Durumu:</strong> Atmosferik sütun kararlı. Kütle oluşumu algılandığında orografik yörünge motoru otomatik devreye girecektir.
+- <strong>Radar bulgusu:</strong> Kapsaması doğrulanmış yerel inceleme alanında renk kodlu yansıtırlık ekosu saptanmadı.<br>
+- <strong>Sınırlama:</strong> Bu sonuç Malatya'nın tamamında yağış bulunmadığını veya ilerleyen saatlerde yağış oluşmayacağını kanıtlamaz.
                     </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
+        elif not has_active_radar_echo:
+            st.info(
+                "Saatlik tahmin girdilerinde belirgin yağış sinyali bulunmuyor; "
+                "ancak radar sonucu doğrulanamadığı için bölge 'radar temiz' "
+                "olarak sınıflandırılamaz."
+            )
         else:
+
             cur_cape = float(cape_series.iloc[cur_idx_radar]) if not cape_series.empty else 0.0
             upcoming_max_p = max(api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else current_p
             effective_p = max(current_p, upcoming_max_p)
