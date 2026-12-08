@@ -1650,63 +1650,123 @@ if mode == "Model Kıyaslama Arenası":
         horizontal=True,
     )
 
-    ec_g_now = float(get_clean_series(df_raw, "wind_gusts_10m_ecmwf_ifs", 0.0).iloc[now_idx])
-    gfs_g_now = float(get_clean_series(df_raw, "wind_gusts_10m_gfs_seamless", 0.0, fallback_series=get_clean_series(df_raw, "wind_gusts_10m_ecmwf_ifs", 0.0)).iloc[now_idx])
-    icon_g_now = float(get_clean_series(df_raw, "wind_gusts_10m_icon_seamless", 0.0, fallback_series=get_clean_series(df_raw, "wind_gusts_10m_ecmwf_ifs", 0.0)).iloc[now_idx])
+    
+    # ============================================================
+    # METACAST MODEL ARENASI
+    # BAĞIMSIZ MODEL VERİLERİ - ORTALAMA VE SENTETİK TAHMİN YOK
+    # ============================================================
 
-    model_gusts = sorted([ec_g_now, gfs_g_now, icon_g_now])
-    median_gust = model_gusts[1]
-    mean_gust = sum(model_gusts) / 3.0
-    model_spread = model_gusts[2] - model_gusts[0]
+    def _arena_read_model_value(column_name):
+        """Kaynakta gerçekten bulunan sonlu sayısal değeri okur.
+        Eksik değerleri sıfır veya başka bir modelle doldurmaz.
+        """
+        if column_name not in df_raw.columns:
+            return None
 
-    base_gust = (median_gust * 0.70) + (mean_gust * 0.30) if model_spread > 8.0 else mean_gust
-    blk_now = float(calculate_gaussian_blockage(wdir_now))
-    drag_coeff = 0.28 if is_merkez_arena else 0.16
-    mountain_drag = (1.0 - drag_coeff * blk_now) if (blk_now >= 0.55 and base_gust >= 25.0) else 1.0
-    mc_g_now = round(base_gust * mountain_drag, 1)
+        if not 0 <= int(now_idx) < len(df_raw):
+            return None
 
-    ec_t_now = float(get_clean_series(df_raw, "temperature_2m_ecmwf_ifs", 15.0).iloc[now_idx])
-    gfs_t_now = float(get_clean_series(df_raw, "temperature_2m_gfs_seamless", 15.0, fallback_series=get_clean_series(df_raw, "temperature_2m_ecmwf_ifs", 15.0)).iloc[now_idx])
-    icon_t_now = float(get_clean_series(df_raw, "temperature_2m_icon_seamless", 15.0, fallback_series=get_clean_series(df_raw, "temperature_2m_ecmwf_ifs", 15.0)).iloc[now_idx])
+        raw_value = pd.to_numeric(
+            df_raw[column_name].iloc[int(now_idx)],
+            errors="coerce"
+        )
 
-    model_temps = sorted([ec_t_now, gfs_t_now, icon_t_now])
-    median_t = model_temps[1]
-    mean_t = sum(model_temps) / 3.0
-    t_spread = model_temps[2] - model_temps[0]
+        if pd.isna(raw_value) or not np.isfinite(float(raw_value)):
+            return None
 
-    base_t = (median_t * 0.70) + (mean_t * 0.30) if t_spread > 3.0 else mean_t
-    is_night_now = (now_real_dt.hour >= 21) or (now_real_dt.hour <= 7)
-    inv_cooling = (1.1 if is_merkez_arena else 0.7) if (is_night_now and c_now <= 35) else 0.0
-    mc_t_now = round(base_t - inv_cooling, 1)
+        return float(raw_value)
 
-    # LTAT sivil METAR raporları saatlik mm yağış miktarı yayımlamaz; yalnızca kuru hava (yağış yok) kesin ölçülebilir
-    has_active_metar_precip = bool(metar.get("is_rain") or metar.get("is_snow") or metar.get("is_hail"))
-    obs_precip_now = None if (metar["status"] == "offline" or has_active_metar_precip) else 0.0
+    # ------------------------------------------------------------
+    # 1. RÜZGÂR HAMLESİ: HER MODEL BAĞIMSIZ
+    # ------------------------------------------------------------
 
-    ec_p_now = float(get_clean_series(df_raw, "precipitation_ecmwf_ifs", 0.0).iloc[now_idx])
-    gfs_p_now = float(get_clean_series(df_raw, "precipitation_gfs_seamless", 0.0, fallback_series=get_clean_series(df_raw, "precipitation_ecmwf_ifs", 0.0)).iloc[now_idx])
-    icon_p_now = float(get_clean_series(df_raw, "precipitation_icon_seamless", 0.0, fallback_series=get_clean_series(df_raw, "precipitation_ecmwf_ifs", 0.0)).iloc[now_idx])
+    ec_g_now = _arena_read_model_value(
+        "wind_gusts_10m_ecmwf_ifs"
+    )
 
-    model_precips = sorted([ec_p_now, gfs_p_now, icon_p_now])
-    median_p = model_precips[1]
-    mean_p = sum(model_precips) / 3.0
-    rain_model_count = sum(1 for p in model_precips if p >= 0.1)
+    gfs_g_now = _arena_read_model_value(
+        "wind_gusts_10m_gfs_seamless"
+    )
 
-    base_p = median_p if rain_model_count <= 1 else (median_p * 0.60) + (mean_p * 0.40)
-    rain_shadow = 0.78 if (blk_now >= 0.65 and base_p > 0.2) else 1.0
-    mc_precip_now = round(base_p * rain_shadow, 1)
+    icon_g_now = _arena_read_model_value(
+        "wind_gusts_10m_icon_seamless"
+    )
 
-    ec_pres_now = float(get_clean_series(df_raw, "surface_pressure_ecmwf_ifs", 1013.25).iloc[now_idx])
-    gfs_pres_now = float(get_clean_series(df_raw, "surface_pressure_gfs_seamless", 1013.25, fallback_series=get_clean_series(df_raw, "surface_pressure_ecmwf_ifs", 1013.25)).iloc[now_idx])
-    icon_pres_now = float(get_clean_series(df_raw, "surface_pressure_icon_seamless", 1013.25, fallback_series=get_clean_series(df_raw, "surface_pressure_ecmwf_ifs", 1013.25)).iloc[now_idx])
+    # MetaCast bağımsız rüzgâr tahmini henüz bulunmuyor.
+    mc_g_now = None
 
-    model_pressures = sorted([ec_pres_now, gfs_pres_now, icon_pres_now])
-    median_pres = model_pressures[1]
-    mean_pres = sum(model_pressures) / 3.0
-    pres_spread = model_pressures[2] - model_pressures[0]
+    # ------------------------------------------------------------
+    # 2. SICAKLIK: HER MODEL BAĞIMSIZ
+    # ------------------------------------------------------------
 
-    base_pres = (median_pres * 0.70) + (mean_pres * 0.30) if pres_spread > 3.0 else mean_pres
-    mc_pres_now = round(base_pres, 1)
+    ec_t_now = _arena_read_model_value(
+        "temperature_2m_ecmwf_ifs"
+    )
+
+    gfs_t_now = _arena_read_model_value(
+        "temperature_2m_gfs_seamless"
+    )
+
+    icon_t_now = _arena_read_model_value(
+        "temperature_2m_icon_seamless"
+    )
+
+    # Sabit gece soğuması veya model ortalaması uygulanmıyor.
+    mc_t_now = None
+
+    # ------------------------------------------------------------
+    # 3. METAR GÖZLEMİ
+    # ------------------------------------------------------------
+
+    # METAR yağış olayını bildirebilir ancak saatlik mm
+    # yağış miktarını doğrudan sağlamaz.
+    # Bu nedenle nicel yağış karşılaştırmasında kullanılamaz.
+    has_active_metar_precip = bool(
+        metar.get("is_rain")
+        or metar.get("is_snow")
+        or metar.get("is_hail")
+    )
+
+    obs_precip_now = None
+
+    # ------------------------------------------------------------
+    # 4. YAĞIŞ: HER MODEL BAĞIMSIZ
+    # ------------------------------------------------------------
+
+    ec_p_now = _arena_read_model_value(
+        "precipitation_ecmwf_ifs"
+    )
+
+    gfs_p_now = _arena_read_model_value(
+        "precipitation_gfs_seamless"
+    )
+
+    icon_p_now = _arena_read_model_value(
+        "precipitation_icon_seamless"
+    )
+
+    # Ortalama, medyan veya sabit yağış azaltma katsayısı yok.
+    mc_precip_now = None
+
+    # ------------------------------------------------------------
+    # 5. YÜZEY BASINCI: HER MODEL BAĞIMSIZ
+    # ------------------------------------------------------------
+
+    ec_pres_now = _arena_read_model_value(
+        "surface_pressure_ecmwf_ifs"
+    )
+
+    gfs_pres_now = _arena_read_model_value(
+        "surface_pressure_gfs_seamless"
+    )
+
+    icon_pres_now = _arena_read_model_value(
+        "surface_pressure_icon_seamless"
+    )
+
+    # Üç modelden yapay basınç tahmini üretilmiyor.
+    mc_pres_now = None
+
 
     if "Rüzg" in selected_param:
         param_unit = "km/s"
