@@ -3645,7 +3645,7 @@ else:
                 "Yağış sinyali tahmin verisinden geliyor; radar tarafından doğrulanmış değildir."
             )
 
-        if not has_active_radar_echo and radar_status == "no_echo":
+               if not has_active_radar_echo and rv_echo.get("status") == "no_echo":
             st.markdown(
                 """
                 <div class="benchmark-box" style="border-left: 4px solid #22c55e; margin-top: 6px;">
@@ -3661,7 +3661,18 @@ else:
                 """,
                 unsafe_allow_html=True,
             )
-        if not has_active_radar_echo and rv_echo.get("status") == "no_echo":
+
+        elif not has_active_radar_echo:
+            st.warning(
+                "Radar verisi alınamadı veya kapsama yetersiz. "
+                "Bu nedenle radar temiz sonucu üretilemez. "
+                f"Radar durumu: {rv_echo.get('summary', 'Bilinmiyor')}"
+            )
+
+        else:
+            cur_cape = float(cape_series.iloc[cur_idx_radar]) if not cape_series.empty else 0.0
+            upcoming_max_p = max(api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else current_p
+            effective_p = max(current_p, upcoming_max_p)
             st.info(
                 "Saatlik tahmin girdilerinde belirgin yağış sinyali bulunmuyor; "
                 "ancak radar sonucu doğrulanamadığı için bölge 'radar temiz' "
