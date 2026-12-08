@@ -3645,7 +3645,7 @@ else:
                 "Yağış sinyali tahmin verisinden geliyor; radar tarafından doğrulanmış değildir."
             )
 
-               if not has_active_radar_echo and rv_echo.get("status") == "no_echo":
+        if not has_active_radar_echo and rv_echo.get("status") == "no_echo":
             st.markdown(
                 """
                 <div class="benchmark-box" style="border-left: 4px solid #22c55e; margin-top: 6px;">
