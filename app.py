@@ -1733,6 +1733,10 @@ if mode == "Model Kıyaslama Arenası":
         else:
             df_raw, last_update = fetch_live_forecast(LAT_ERHAC, LON_ERHAC, "erhac")
 
+    if df_raw is None or df_raw.empty or "time" not in df_raw.columns:
+        st.error("Karşılaştırma için tahmin verisi alınamadı ve yerel önbellek bulunamadı.")
+        st.stop()
+
     now_real_dt = datetime.now(TR_TZ).replace(tzinfo=None)
     now_hour_floor = now_real_dt.replace(minute=0, second=0, microsecond=0)
     cur_h = now_real_dt.hour
@@ -1885,6 +1889,7 @@ if mode == "Model Kıyaslama Arenası":
             "bağımsız gözlem verisiyle bilimsel olarak doğrulanmadan puan veya sıralama üretmeyeceğiz."
         )
         st.caption("Rüzgâr, sıcaklık, yağış veya basınç seçeneklerinden birini seçerek mevcut değerleri görebilirsin.")
+        st.stop()
     else:
         ref_number = _arena_number(ref_val)
         model_values = [v_mc, v_ec, v_gfs, v_icon]
@@ -2432,7 +2437,7 @@ if mode == "AI Rota Asistanı":
             obs = st_meta.get("live_obs")
             if obs and obs.get("temp") is not None:
                 hum_txt = f" | Nem: %{obs['humidity']:.0f}" if obs.get("humidity") is not None else ""
-                wind_txt = f" | Rüzgâr: {obs['wind_kmh']:.1f} km/s" if obs.get("wind_kmh") is not None else ""
+                wind_txt = f" | Rüzgâr (ham): {obs['wind_kmh']:.1f}" if obs.get("wind_kmh") is not None else ""
                 obs_html = f"<br><b>Canlı MGM ({obs['rasat_time']}):</b> {obs['temp']:.1f}°C{hum_txt}{wind_txt}"
             else:
                 obs_html = "<br><i>Canlı XML gözlemi bekleniyor</i>"
@@ -2646,8 +2651,10 @@ else:
         matched_mgm_obs = dist_info.get("live_obs")
         if matched_mgm_obs is None and all_live_mgm_rows:
             target_dist = dist_info.get("district") or st.session_state.selected_district.split("(")[0].replace("Malatya Merkez", "Battalgazi").strip()
+            norm_target = target_dist.replace("İ", "i").replace("I", "ı").lower().strip()
             for r_obs in all_live_mgm_rows:
-                if r_obs["district"].lower() == target_dist.lower() and r_obs.get("temp") is not None:
+                norm_obs_dist = str(r_obs["district"] or "").replace("İ", "i").replace("I", "ı").lower().strip()
+                if norm_obs_dist == norm_target and r_obs.get("temp") is not None:
                     matched_mgm_obs = r_obs
                     break
 
@@ -2655,7 +2662,7 @@ else:
     if matched_mgm_obs and matched_mgm_obs.get("temp") is not None:
         hum_part = f" • Nem %{matched_mgm_obs['humidity']:.0f}" if matched_mgm_obs.get("humidity") is not None else ""
         mgm_badge_html = f"<br><span style='color: #38bdf8;'>📡 MGM ({matched_mgm_obs['station_name']}): <strong>{matched_mgm_obs['temp']:.1f}°C</strong>{hum_part}</span>"
-    
+
     with search_col2:
         st.markdown(
             f"""
@@ -2676,7 +2683,7 @@ else:
                     "İstasyon": item["station_name"] or item["station_key"],
                     "Sıcaklık (°C)": f"{item['temp']:.1f}" if item.get("temp") is not None else "Veri yok",
                     "Nem (%)": f"{item['humidity']:.0f}" if item.get("humidity") is not None else "Veri yok",
-                    "Rüzgâr (km/s)": f"{item['wind_kmh']:.1f}" if item.get("wind_kmh") is not None else "Veri yok",
+                    "Rüzgâr (ham)": f"{item['wind_kmh']:.1f}" if item.get("wind_kmh") is not None else "Veri yok",
                     "Rasat Zamanı": item["rasat_time"] or "-",
                     "Konum Durumu": "Doğrulanmış" if item["coordinate_status"] != "unverified" else "Saha koordinatı bekleniyor",
                 })
@@ -3364,6 +3371,7 @@ else:
     render_realtime_watchdog()
 
     if (
+        if (
         st.session_state.get("watchdog_loc_tag") == dist_tag
         and st.session_state.get("watchdog_latest_diag")
         and st.session_state.current_date == today_date
@@ -3383,6 +3391,46 @@ else:
         _t_col = next((c for c in df.columns if "temperature_2m" in c), None)
         if _t_col:
             df[_t_col] = temp.values
+
+        precip_types, precip_colors = [], []
+        for t_val, wb_val, dew_val, t850_val, t500_val, frz_val, soil_val, vis_val, p_val, g_val, c_val, cin_val, li_val in zip(
+            temp.values, wet_bulb_s.values, dew_point_series.values, t850_s.values, t500_s.values,
+            frz_level_s.values, soil_t_s.values, visib_s.values, precip.values, gust_mean.values,
+            cape_series.values, cin_s.values, li_s.values,
+        ):
+            is_convective_hail = (
+                (c_val >= 800.0 and cin_val <= 100.0 and li_val <= -2.0 and p_val >= 0.5)
+                or (t500_val <= -22.0 and c_val >= 600.0 and g_val >= 40.0)
+            )
+            if p_val <= 0.05:
+                if vis_val <= 1000.0 or ((t_val - dew_val) <= 1.2 and g_val <= 10.0):
+                    precip_types.append("🌫️ Yoğun Sis / Pus" if t_val > 0 else "🌫️ Kırağı / Donan Sis")
+                    precip_colors.append("#94a3b8")
+                else:
+                    precip_types.append("Yağış Yok")
+                    precip_colors.append("rgba(0,0,0,0)")
+            elif is_convective_hail:
+                precip_types.append("⚡ Dolu / Süper Hücre")
+                precip_colors.append("#e91e63")
+            elif (wb_val <= 0.5) or (dist_elev is not None and t850_val <= -5.0 and frz_val <= (dist_elev + 250)):
+                precip_types.append("❄️ Kar (Örtü Yapıcı)" if soil_val <= 0.5 else "🌨️ Kar / Zemin Islak")
+                precip_colors.append("#90caf9")
+            elif wb_val <= 1.8 and t850_val <= -3.0:
+                precip_types.append("🌨️ Karla Karışık Yağmur")
+                precip_colors.append("#64b5f6")
+            else:
+                precip_types.append("💧 Sıvı Yağmur")
+                precip_colors.append("#0288d1")
+
+        df["precip_type"] = pd.Series(precip_types, index=df.index)
+        is_snow_phase = df["precip_type"].str.contains("Kar", na=False).astype(int)
+        hail_potential = (df["precip_type"] == "⚡ Dolu / Süper Hücre").astype(int)
+        X_input = np.column_stack([
+            w_speed_series.values, pressure_diff.values, mountain_blockage.values,
+            gust_factor.values, is_snow_phase.values, hail_potential.values,
+        ])
+        X_norm = (X_input - mean) / std
+        probabilities = sigmoid(np.dot(X_norm, weights) + bias) * 100.0
     
 
     def detect_malatya_winter_front(df_hourly: pd.DataFrame, now_dt: datetime, district_name: str = "Malatya"):
@@ -4002,11 +4050,11 @@ else:
             ]
     
             lats, lons, hover_texts, pt_colors = [], [], [], []
+            basin_data = fetch_basin_stations_hourly()
             for st_info in stations:
                 lats.append(st_info["lat"])
                 lons.append(st_info["lon"])
-    
-                basin_data = fetch_basin_stations_hourly()
+
                 loc_r = sel_risk
                 loc_t = sel_temp
                 loc_g = sel_gust
