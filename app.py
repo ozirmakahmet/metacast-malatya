@@ -182,7 +182,6 @@ def load_mgm_stations_and_observations():
             pass
 
     return verified_stations, all_live_rows
-}
 
 
 @st.cache_data(ttl=3600)
