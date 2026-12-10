@@ -3371,7 +3371,6 @@ else:
     render_realtime_watchdog()
 
     if (
-        if (
         st.session_state.get("watchdog_loc_tag") == dist_tag
         and st.session_state.get("watchdog_latest_diag")
         and st.session_state.current_date == today_date
