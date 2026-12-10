@@ -1885,6 +1885,28 @@ if mode == "Model Kıyaslama Arenası":
         number = _arena_number(value)
         return f"{number:.1f} {unit}" if number is not None else "Veri yok"
 
+    past_logs_dict = {}
+    try:
+        conn_arena = sqlite3.connect("data/metacast_logs.db")
+        logs_df = pd.read_sql_query(
+            "SELECT timestamp, obs_gust, obs_temp, active_hazards FROM validation_logs ORDER BY id DESC LIMIT 300",
+            conn_arena,
+        )
+        conn_arena.close()
+    except Exception:
+        logs_df = get_all_logs()
+
+    if not logs_df.empty and "timestamp" in logs_df.columns:
+        for _, log_r in logs_df.iloc[::-1].iterrows():
+            ts_str = str(log_r["timestamp"])[:13]
+            haz_txt = str(log_r.get("active_hazards") or "")
+            past_logs_dict[ts_str] = {
+                "gust": float(log_r["obs_gust"]) if pd.notna(log_r.get("obs_gust")) else None,
+                "temp": float(log_r["obs_temp"]) if pd.notna(log_r.get("obs_temp")) else None,
+                "precip": 0.0 if haz_txt == "METAR'da belirtilen tehlike kodu yok" else None,
+            }
+    ltat_24h_hist = fetch_ltat_24h_metar_history()
+
     # Şimdiye kadarki tüm doğrulanmış saatler üzerinden kümülatif başarı özeti
     cum_wins = {"MetaCast": 0.0, "ECMWF": 0.0, "GFS": 0.0, "ICON": 0.0}
     cum_err_sum = {"MetaCast": 0.0, "ECMWF": 0.0, "GFS": 0.0, "ICON": 0.0}
