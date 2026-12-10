@@ -2620,12 +2620,12 @@ if mode == "Akademik Doğrulama Modu":
         st.info(f"Veritabanında toplam {len(df_mc_all)} kayıt var; risk tahmini sütunu eşleşmedi ({', '.join(mc_cols)}).")
 
     st.markdown("---")
-        feat_names = ["Taban Rüzgâr", "Basınç ΔP", "Beydağları Blokaj", "Hamle Oranı", "Kar Fazı", "Konvektif Dolu", "Zirai Don", "Çiy Açığı"][:len(weights)]
-        w_vals = [round(float(x), 3) for x in weights]
-        bar_cols = ["#ff5252" if v >= 0 else "#00e676" for v in w_vals]
-        fig_perf = go.Figure([go.Bar(x=feat_names, y=w_vals, marker_color=bar_cols, text=w_vals, textposition="auto")])
-        fig_perf.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)")
-        st.plotly_chart(fig_perf, use_container_width=True)
+    feat_names = ["Taban Rüzgâr", "Basınç ΔP", "Beydağları Blokaj", "Hamle Oranı", "Kar Fazı", "Konvektif Dolu", "Zirai Don", "Çiy Açığı"][:len(weights)]
+    w_vals = [round(float(x), 3) for x in weights]
+    bar_cols = ["#ff5252" if v >= 0 else "#00e676" for v in w_vals]
+    fig_perf = go.Figure([go.Bar(x=feat_names, y=w_vals, marker_color=bar_cols, text=w_vals, textposition="auto")])
+    fig_perf.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)")
+    st.plotly_chart(fig_perf, use_container_width=True)
 
     st.markdown("##### 🔬 Aktif Fiziksel ve İstatistiksel Katman Özeti")
     param_data = [
