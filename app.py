@@ -2681,15 +2681,20 @@ else:
                     "Konum Durumu": "Doğrulanmış" if item["coordinate_status"] != "unverified" else "Saha koordinatı bekleniyor",
                 })
             st.dataframe(pd.DataFrame(mgm_table_rows), use_container_width=True, hide_index=True)
-    
-        with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
-            df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
-        daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon)
-        if df_raw is not None and not df_raw.empty:
-            for t_col in [c for c in df_raw.columns if c.startswith(("temperature_2m", "dew_point_2m"))]:
-                df_raw[t_col] = df_raw[t_col] + topo["temp_offset"]
-            for w_col in [c for c in df_raw.columns if c.startswith(("wind_speed_10m", "wind_gusts_10m"))]:
-                df_raw[w_col] = df_raw[w_col] * topo["wind_mult"]
+
+    with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
+        df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
+    daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon)
+
+    if df_raw is None or df_raw.empty or "time" not in df_raw.columns:
+        st.error("Meteorolojik tahmin verisi alınamadı ve yerel önbellek bulunamadı.")
+        st.stop()
+
+    df_raw = df_raw.copy()
+    for t_col in [c for c in df_raw.columns if c.startswith(("temperature_2m", "dew_point_2m"))]:
+        df_raw[t_col] = df_raw[t_col] + topo["temp_offset"]
+    for w_col in [c for c in df_raw.columns if c.startswith(("wind_speed_10m", "wind_gusts_10m"))]:
+        df_raw[w_col] = df_raw[w_col] * topo["wind_mult"]
     
     available_dates = sorted(df_raw["time"].dt.date.unique())
     if "current_date" not in st.session_state or st.session_state.current_date not in available_dates:
