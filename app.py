@@ -2486,6 +2486,140 @@ if mode == "Akademik Doğrulama Modu":
 
     with col_chart:
         st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>⚖️ Eğitilmiş Model Katsayıları (metacast_weights.json)</div>", unsafe_allow_html=True)
+        st.markdown("### 🎯 MetaCast Bağımsız Gerçeklik Karnesi (Tüm Kayıtlar)")
+        st.caption("Diğer sayısal modellerden (ECMWF/GFS/ICON) bağımsız olarak, veritabanındaki tüm gerçek gözlemlerle MetaCast'in kendi tahminlerinin birebir karşılaştırmasıdır.")
+
+    try:
+        conn_mc = sqlite3.connect("data/metacast_logs.db")
+        mc_cols = [c[1] for c in conn_mc.execute("PRAGMA table_info(validation_logs)").fetchall()]
+        df_mc_all = pd.read_sql_query("SELECT * FROM validation_logs ORDER BY id ASC", conn_mc)
+        conn_mc.close()
+    except Exception:
+        mc_cols = []
+        df_mc_all = pd.DataFrame()
+
+    prob_col = next((c for c in ("mc_prob", "predicted_prob", "risk_prob", "prob", "hazard_prob") if c in mc_cols), None)
+    mct_col = next((c for c in ("mc_temp", "predicted_temp", "forecast_temp") if c in mc_cols), None)
+    mcg_col = next((c for c in ("mc_gust", "predicted_gust", "forecast_gust") if c in mc_cols), None)
+
+    if not df_mc_all.empty and prob_col is not None:
+        thr_used = float(locals().get("optimal_thr_pct", 35.0))
+        tp_cnt = tn_cnt = fp_cnt = fn_cnt = 0
+        temp_errs, gust_errs = [], []
+        event_rows = []
+
+        for _, r_mc in df_mc_all.iterrows():
+            raw_p = r_mc.get(prob_col)
+            if pd.isna(raw_p):
+                continue
+            pred_pct = float(raw_p) * 100.0 if float(raw_p) <= 1.0 else float(raw_p)
+
+            obs_t = float(r_mc["obs_temp"]) if "obs_temp" in mc_cols and pd.notna(r_mc.get("obs_temp")) else None
+            obs_g = float(r_mc["obs_gust"]) if "obs_gust" in mc_cols and pd.notna(r_mc.get("obs_gust")) else None
+            haz_raw = str(r_mc.get("active_hazards") or "").strip() if "active_hazards" in mc_cols else ""
+
+            if obs_t is None and obs_g is None and not haz_raw:
+                continue
+
+            haz_up = haz_raw.upper()
+            has_metar_event = (
+                bool(haz_raw)
+                and haz_raw != "METAR'da belirtilen tehlike kodu yok"
+                and any(k in haz_up for k in ("KAR", "ORAJ", "DOLU", "FIRTINA", "SİS", "SIS", "DON"))
+            )
+            has_gust_event = (obs_g is not None and obs_g >= 45.0)
+            has_frost_event = (obs_t is not None and obs_t <= 0.0)
+
+            actual_event = bool(has_metar_event or has_gust_event or has_frost_event)
+            pred_event = bool(pred_pct >= thr_used)
+
+            if actual_event and pred_event:
+                tp_cnt += 1
+            elif (not actual_event) and (not pred_event):
+                tn_cnt += 1
+            elif (not actual_event) and pred_event:
+                fp_cnt += 1
+            else:
+                fn_cnt += 1
+
+            if mct_col and obs_t is not None and pd.notna(r_mc.get(mct_col)):
+                temp_errs.append(abs(float(r_mc[mct_col]) - obs_t))
+            if mcg_col and obs_g is not None and pd.notna(r_mc.get(mcg_col)):
+                gust_errs.append(abs(float(r_mc[mcg_col]) - obs_g))
+
+            if actual_event or pred_event:
+                obs_desc = []
+                if obs_t is not None:
+                    obs_desc.append(f"{obs_t:.1f}°C")
+                if obs_g is not None:
+                    obs_desc.append(f"{obs_g:.0f} km/s")
+                if has_metar_event:
+                    obs_desc.append(haz_raw)
+                durum_ikon = (
+                    "✅ Olayı Yakaladı" if (actual_event and pred_event)
+                    else ("❌ Olayı Kaçırdı" if actual_event else "⚠️ Yanlış Alarm")
+                )
+                event_rows.append({
+                    "Zaman": str(r_mc.get("timestamp", ""))[:16],
+                    "MetaCast Risk Tahmini": f"%{pred_pct:.1f}",
+                    "Gerçekleşen Durum (LTAT)": " | ".join(obs_desc) if obs_desc else "Kayıtlı",
+                    "Sonuç": durum_ikon,
+                })
+
+        tot_eval = tp_cnt + tn_cnt + fp_cnt + fn_cnt
+        tot_real_events = tp_cnt + fn_cnt
+        tot_calm_hours = tn_cnt + fp_cnt
+
+        if tot_eval > 0:
+            overall_acc = (tp_cnt + tn_cnt) / tot_eval * 100.0
+            event_pod = (tp_cnt / tot_real_events * 100.0) if tot_real_events > 0 else None
+            calm_tnr = (tn_cnt / tot_calm_hours * 100.0) if tot_calm_hours > 0 else None
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric(
+                "Genel Başarı Oranı",
+                f"%{overall_acc:.1f}",
+                f"{tp_cnt + tn_cnt} / {tot_eval} saat isabet",
+            )
+            k2.metric(
+                "Gerçek Olay Yakalama",
+                f"%{event_pod:.1f}" if event_pod is not None else "Henüz olay yok",
+                f"{tp_cnt} / {tot_real_events} hadise" if tot_real_events > 0 else "0 kritik hadise",
+            )
+            k3.metric(
+                "Sakin Hava İsabeti",
+                f"%{calm_tnr:.1f}" if calm_tnr is not None else "-",
+                f"{fp_cnt} yanlış alarm",
+                delta_color="inverse",
+            )
+            if temp_errs:
+                t_hit = sum(1 for e in temp_errs if e <= 1.5) / len(temp_errs) * 100.0
+                k4.metric(
+                    "Sıcaklık Öz-İsabeti (±1.5°C)",
+                    f"%{t_hit:.1f}",
+                    f"Ort. Hata: {np.mean(temp_errs):.2f} °C",
+                    delta_color="inverse",
+                )
+            elif gust_errs:
+                g_hit = sum(1 for e in gust_errs if e <= 8.0) / len(gust_errs) * 100.0
+                k4.metric(
+                    "Hamle Öz-İsabeti (±8 km/s)",
+                    f"%{g_hit:.1f}",
+                    f"Ort. Hata: {np.mean(gust_errs):.1f} km/s",
+                    delta_color="inverse",
+                )
+            else:
+                k4.metric("Alarm Karar Eşiği", f"%{thr_used:.1f}", f"{tot_eval} doğrulanan kayıt")
+
+            if event_rows:
+                with st.expander(f"📋 Gerçekleşen Hava Hadiseleri ve Alarm Geçmişi ({len(event_rows)} olay)", expanded=True):
+                    st.dataframe(pd.DataFrame(event_rows[::-1]), use_container_width=True, hide_index=True)
+        else:
+            st.info("Veritabanında henüz eşleştirilebilir gözlem kaydı bulunmuyor.")
+    else:
+        st.info(f"Veritabanında toplam {len(df_mc_all)} kayıt var; risk tahmini sütunu eşleşmedi ({', '.join(mc_cols)}).")
+
+    st.markdown("---")
         feat_names = ["Taban Rüzgâr", "Basınç ΔP", "Beydağları Blokaj", "Hamle Oranı", "Kar Fazı", "Konvektif Dolu", "Zirai Don", "Çiy Açığı"][:len(weights)]
         w_vals = [round(float(x), 3) for x in weights]
         bar_cols = ["#ff5252" if v >= 0 else "#00e676" for v in w_vals]
