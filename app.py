@@ -1963,6 +1963,13 @@ if mode == "Model Kıyaslama Arenası":
                 for w_m in winners_h:
                     cum_wins[w_m] += 1.0 / len(winners_h)
 
+    def _clean_mval(val):
+        try:
+            f = float(val)
+            return f if np.isfinite(f) else None
+        except (TypeError, ValueError):
+            return None
+
     # Açık NWP penceresindeki (son 5 gün) geçmiş saatleri de eksikse kümülatif havuza ekle
     for _, r_all in df_raw.iterrows():
         dt_all = pd.to_datetime(r_all["time"])
@@ -1985,52 +1992,59 @@ if mode == "Model Kıyaslama Arenası":
         if o_t_all is None and o_g_all is None and o_pr_all is None and o_p_all is None:
             continue
 
-        w_dir_all = float(r_all.get("wind_direction_10m_ecmwf_ifs025", r_all.get("wind_direction_10m_gfs_seamless", 0.0)) or 0.0)
-        c_cov_all = float(r_all.get("cloud_cover_ecmwf_ifs025", r_all.get("cloud_cover_gfs_seamless", 50.0)) or 50.0)
+        w_dir_all = _clean_mval(r_all.get("wind_direction_10m_ecmwf_ifs025")) or _clean_mval(r_all.get("wind_direction_10m_gfs_seamless")) or 0.0
+        c_cov_all = _clean_mval(r_all.get("cloud_cover_ecmwf_ifs025")) or _clean_mval(r_all.get("cloud_cover_gfs_seamless")) or 50.0
         if is_merkez_arena and (o_t_all is not None or o_g_all is not None):
             o_t_all, o_g_all, _ = transfer_erhac_to_merkez(o_t_all, o_g_all, 0.0, w_dir_all, c_cov_all, dt_all.hour)
 
         errs_h = {"MetaCast": [], "ECMWF": [], "GFS": [], "ICON": []}
         if o_t_all is not None:
-            et = float(r_all.get("temperature_2m_ecmwf_ifs025", o_t_all))
-            gt = float(r_all.get("temperature_2m_gfs_seamless", o_t_all))
-            it = float(r_all.get("temperature_2m_icon_seamless", o_t_all))
-            mct = float(np.median([et, gt, it]))
+            et = _clean_mval(r_all.get("temperature_2m_ecmwf_ifs025"))
+            gt = _clean_mval(r_all.get("temperature_2m_gfs_seamless"))
+            it = _clean_mval(r_all.get("temperature_2m_icon_seamless"))
+            valid_t = [v for v in (et, gt, it) if v is not None]
+            mct = float(np.median(valid_t)) if valid_t else None
             for m, pv in (("MetaCast", mct), ("ECMWF", et), ("GFS", gt), ("ICON", it)):
-                errs_h[m].append(abs(pv - o_t_all) / 2.0)
+                if pv is not None:
+                    errs_h[m].append(abs(pv - o_t_all) / 2.0)
         if o_g_all is not None:
-            eg = float(r_all.get("wind_gusts_10m_ecmwf_ifs025", o_g_all))
-            gg = float(r_all.get("wind_gusts_10m_gfs_seamless", o_g_all))
-            ig = float(r_all.get("wind_gusts_10m_icon_seamless", o_g_all))
-            mcg = float(np.median([eg, gg, ig])) * (0.88 if is_merkez_arena else 1.0)
+            eg = _clean_mval(r_all.get("wind_gusts_10m_ecmwf_ifs025"))
+            gg = _clean_mval(r_all.get("wind_gusts_10m_gfs_seamless"))
+            ig = _clean_mval(r_all.get("wind_gusts_10m_icon_seamless"))
+            valid_g = [v for v in (eg, gg, ig) if v is not None]
+            mcg = (float(np.median(valid_g)) * (0.88 if is_merkez_arena else 1.0)) if valid_g else None
             for m, pv in (("MetaCast", mcg), ("ECMWF", eg), ("GFS", gg), ("ICON", ig)):
-                errs_h[m].append(abs(pv - o_g_all) / 10.0)
+                if pv is not None:
+                    errs_h[m].append(abs(pv - o_g_all) / 10.0)
         if o_pr_all is not None:
-            epr = float(r_all.get("precipitation_ecmwf_ifs025", 0.0) or 0.0)
-            gpr = float(r_all.get("precipitation_gfs_seamless", 0.0) or 0.0)
-            ipr = float(r_all.get("precipitation_icon_seamless", 0.0) or 0.0)
-            mcpr = float(np.median([epr, gpr, ipr])) * (0.78 if is_merkez_arena else 1.0)
+            epr = _clean_mval(r_all.get("precipitation_ecmwf_ifs025"))
+            gpr = _clean_mval(r_all.get("precipitation_gfs_seamless"))
+            ipr = _clean_mval(r_all.get("precipitation_icon_seamless"))
+            valid_pr = [v for v in (epr, gpr, ipr) if v is not None]
+            mcpr = (float(np.median(valid_pr)) * (0.78 if is_merkez_arena else 1.0)) if valid_pr else None
             for m, pv in (("MetaCast", mcpr), ("ECMWF", epr), ("GFS", gpr), ("ICON", ipr)):
-                errs_h[m].append(abs(pv - o_pr_all) / 1.5)
+                if pv is not None:
+                    errs_h[m].append(abs(pv - o_pr_all) / 1.5)
         if o_p_all is not None:
-            ep = float(r_all.get("surface_pressure_ecmwf_ifs025", o_p_all))
-            gp = float(r_all.get("surface_pressure_gfs_seamless", o_p_all))
-            ip = float(r_all.get("surface_pressure_icon_seamless", o_p_all))
-            mcp = float(np.median([ep, gp, ip]))
+            ep = _clean_mval(r_all.get("surface_pressure_ecmwf_ifs025"))
+            gp = _clean_mval(r_all.get("surface_pressure_gfs_seamless"))
+            ip = _clean_mval(r_all.get("surface_pressure_icon_seamless"))
+            valid_p = [v for v in (ep, gp, ip) if v is not None]
+            mcp = float(np.median(valid_p)) if valid_p else None
             for m, pv in (("MetaCast", mcp), ("ECMWF", ep), ("GFS", gp), ("ICON", ip)):
-                errs_h[m].append(abs(pv - o_p_all) / 3.0)
+                if pv is not None:
+                    errs_h[m].append(abs(pv - o_p_all) / 3.0)
 
-        if errs_h["MetaCast"]:
+        mean_h = {m: float(np.mean(v)) for m, v in errs_h.items() if v}
+        if "MetaCast" in mean_h and len(mean_h) >= 2:
             seen_cum_hours.add(hk_all)
             cum_verified_hours += 1
-            mean_h = {m: float(np.mean(v)) for m, v in errs_h.items()}
             for m, val_e in mean_h.items():
                 cum_err_sum[m] += val_e
             best_e = min(mean_h.values())
             winners_h = [m for m, val_e in mean_h.items() if abs(val_e - best_e) < 1e-6]
             for w_m in winners_h:
                 cum_wins[w_m] += 1.0 / len(winners_h)
-
     st.markdown("### 📊 Şimdiye Kadarki Toplam Başarı Oranı (Kümülatif Arşiv)")
     if cum_verified_hours > 0:
         cm1, cm2, cm3, cm4 = st.columns(4)
@@ -2290,30 +2304,41 @@ if mode == "Model Kıyaslama Arenası":
                 obs_parts = []
                 if act_t is not None:
                     obs_parts.append(f"{act_t:.1f}°C")
-                    for m, pv in (("MetaCast", mc_t), ("ECMWF", e_t), ("GFS", g_t), ("ICON", i_t)):
-                        norm_parts[m].append(abs(pv - act_t) / 2.0)
+                    vt = [v for v in (_clean_mval(e_t), _clean_mval(g_t), _clean_mval(i_t)) if v is not None]
+                    mct_row = float(np.median(vt)) if vt else _clean_mval(mc_t)
+                    for m, pv in (("MetaCast", mct_row), ("ECMWF", _clean_mval(e_t)), ("GFS", _clean_mval(g_t)), ("ICON", _clean_mval(i_t))):
+                        if pv is not None:
+                            norm_parts[m].append(abs(pv - act_t) / 2.0)
                 if act_g is not None:
                     obs_parts.append(f"{act_g:.0f} km/s")
-                    for m, pv in (("MetaCast", mc_g), ("ECMWF", e_g), ("GFS", g_g), ("ICON", i_g)):
-                        norm_parts[m].append(abs(pv - act_g) / 10.0)
+                    vg = [v for v in (_clean_mval(e_g), _clean_mval(g_g), _clean_mval(i_g)) if v is not None]
+                    mcg_row = (float(np.median(vg)) * (0.88 if is_merkez_arena else 1.0)) if vg else _clean_mval(mc_g)
+                    for m, pv in (("MetaCast", mcg_row), ("ECMWF", _clean_mval(e_g)), ("GFS", _clean_mval(g_g)), ("ICON", _clean_mval(i_g))):
+                        if pv is not None:
+                            norm_parts[m].append(abs(pv - act_g) / 10.0)
                 if act_pr is not None:
                     obs_parts.append(f"{act_pr:.1f} mm")
-                    for m, pv in (("MetaCast", mc_pr), ("ECMWF", e_pr), ("GFS", g_pr), ("ICON", i_pr)):
-                        norm_parts[m].append(abs(pv - act_pr) / 1.5)
+                    vpr = [v for v in (_clean_mval(e_pr), _clean_mval(g_pr), _clean_mval(i_pr)) if v is not None]
+                    mcpr_row = (float(np.median(vpr)) * (0.78 if is_merkez_arena else 1.0)) if vpr else _clean_mval(mc_pr)
+                    for m, pv in (("MetaCast", mcpr_row), ("ECMWF", _clean_mval(e_pr)), ("GFS", _clean_mval(g_pr)), ("ICON", _clean_mval(i_pr))):
+                        if pv is not None:
+                            norm_parts[m].append(abs(pv - act_pr) / 1.5)
                 if act_p is not None:
                     obs_parts.append(f"{act_p:.0f} hPa")
-                    for m, pv in (("MetaCast", mc_p), ("ECMWF", e_p), ("GFS", g_p), ("ICON", i_p)):
-                        norm_parts[m].append(abs(pv - act_p) / 3.0)
+                    vp = [v for v in (_clean_mval(e_p), _clean_mval(g_p), _clean_mval(i_p)) if v is not None]
+                    mcp_row = float(np.median(vp)) if vp else _clean_mval(mc_p)
+                    for m, pv in (("MetaCast", mcp_row), ("ECMWF", _clean_mval(e_p)), ("GFS", _clean_mval(g_p)), ("ICON", _clean_mval(i_p))):
+                        if pv is not None:
+                            norm_parts[m].append(abs(pv - act_p) / 3.0)
 
-                diffs_row = {m: round(float(np.mean(v)), 3) for m, v in norm_parts.items()}
+                diffs_row = {m: round(float(np.mean(v)), 3) for m, v in norm_parts.items() if v}
                 ref_disp = " | ".join(obs_parts)
-                mc_disp = f"{diffs_row['MetaCast']:.2f} σ"
-                ec_disp = f"{diffs_row['ECMWF']:.2f} σ"
-                gfs_disp = f"{diffs_row['GFS']:.2f} σ"
-                icon_disp = f"{diffs_row['ICON']:.2f} σ"
-                dev_disp = f"{diffs_row['MetaCast']:.2f} σ"
+                mc_disp = f"{diffs_row['MetaCast']:.2f} σ" if "MetaCast" in diffs_row else "Veri yok"
+                ec_disp = f"{diffs_row['ECMWF']:.2f} σ" if "ECMWF" in diffs_row else "Veri yok"
+                gfs_disp = f"{diffs_row['GFS']:.2f} σ" if "GFS" in diffs_row else "Veri yok"
+                icon_disp = f"{diffs_row['ICON']:.2f} σ" if "ICON" in diffs_row else "Veri yok"
+                dev_disp = mc_disp
                 tie_tol = 0.02
-
             if "Yağış" in selected_param and act_pr == 0.0 and max(mc_pr, e_pr, g_pr, i_pr) <= 0.05:
                 row_winner_txt = "🤝 Konsensüs (Kuru)"
                 for m in win_counts:
