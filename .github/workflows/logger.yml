@@ -29,12 +29,12 @@ jobs:
         run: |
           python src/cron_logger.py
 
-      - name: Model Ağırlıklarını ve 2024 Doğrulamasını Güncelle (v4)
+      - name: Model Ağırlıklarını ve 2024 Doğrulamasını Güncelle (v5)
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%H)" = "00" ] || ! grep -q "v4 (Lead-Time Calibrated)" models/metacast_weights.json 2>/dev/null; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%H)" = "00" ] || ! grep -q "v5 (Basin-Wide Calibrated)" models/metacast_weights.json 2>/dev/null; then
             python src/train.py
           else
-            echo "v4 modeli güncel; günlük kalibrasyon saati (00:00 UTC) bekleniyor."
+            echo "v5 modeli güncel; günlük kalibrasyon saati (00:00 UTC) bekleniyor."
           fi
 
       - name: Veritabanını ve Modeli Depoya Kaydet (Commit & Push)
