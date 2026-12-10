@@ -1559,11 +1559,11 @@ def fetch_basin_stations_hourly():
 
 @st.cache_data(ttl=900)
 def fetch_ltat_24h_metar_history():
-    """Erhaç (LTAT) istasyonunun son 24 saatlik gerçek METAR ölçümlerini saatlik sözlük olarak döndürür."""
-    url = "https://aviationweather.gov/api/data/metar?ids=LTAT&format=json&hours=24"
+    """Erhaç (LTAT) istasyonunun son 96 saatlik gerçek METAR ölçümlerini saatlik sözlük olarak döndürür."""
+    url = "https://aviationweather.gov/api/data/metar?ids=LTAT&format=json&hours=96"
     hist = {}
     try:
-        r = requests.get(url, timeout=7)
+        r = requests.get(url, timeout=8)
         if r.status_code == 200:
             items = r.json()
             if isinstance(items, list):
@@ -1965,14 +1965,25 @@ if mode == "Model Kıyaslama Arenası":
     s_c_cover = get_clean_series(df_arena, "cloud_cover_ecmwf_ifs", 20.0, fallback_series=get_clean_series(df_arena, "cloud_cover", 20.0))
     s_dew_p = get_clean_series(df_arena, "dew_point_2m_ecmwf_ifs", 10.0, fallback_series=(s_ec_t - 4.0))
 
-    logs_df = get_all_logs()
     past_logs_dict = {}
+    try:
+        conn_arena = sqlite3.connect("data/metacast_logs.db")
+        logs_df = pd.read_sql_query(
+            "SELECT timestamp, obs_gust, obs_temp, active_hazards FROM validation_logs ORDER BY id DESC LIMIT 300",
+            conn_arena,
+        )
+        conn_arena.close()
+    except Exception:
+        logs_df = get_all_logs()
+
     if not logs_df.empty and "timestamp" in logs_df.columns:
         for _, log_r in logs_df.iloc[::-1].iterrows():
             ts_str = str(log_r["timestamp"])[:13]
+            haz_txt = str(log_r.get("active_hazards") or "")
             past_logs_dict[ts_str] = {
                 "gust": float(log_r["obs_gust"]) if pd.notna(log_r.get("obs_gust")) else None,
                 "temp": float(log_r["obs_temp"]) if pd.notna(log_r.get("obs_temp")) else None,
+                "precip": 0.0 if haz_txt == "METAR'da belirtilen tehlike kodu yok" else None,
             }
     ltat_24h_hist = fetch_ltat_24h_metar_history()
     verified_rounds = 0
@@ -2041,11 +2052,10 @@ if mode == "Model Kıyaslama Arenası":
                 act_g, act_t = tr_g, tr_t
             else:
                 act_g, act_t = raw_log_g, raw_log_t
-            act_pr = None
+            act_pr = past_logs_dict[dt_hour_str].get("precip")
             act_p = None
         else:
             act_g, act_t, act_pr, act_p = None, None, None, None
-
         if "Rüzg" in selected_param:
             is_past = act_g is not None
         elif "Sıcak" in selected_param:
@@ -2123,15 +2133,18 @@ if mode == "Model Kıyaslama Arenası":
                 "MetaCast Sapması": f"±{diffs_row['MetaCast']:.1f} {c_unit}",
             })
         else:
+            is_future_hour = dt_val > now_real_dt
+            ref_missing_txt = "⏳ Ölçüm Bekleniyor" if is_future_hour else "⚪ Gözlem Kaydı Yok"
+            winner_missing_txt = "⏳ Henüz Ölçülmedi" if is_future_hour else "— Ölçüm Eksik"
             unit_future = "km/s" if "Rüzg" in selected_param else ("°C" if "Sıcak" in selected_param else ("mm" if "Yağış" in selected_param else "hPa"))
             table_records.append({
                 "Tarih & Saat": row_time_display,
-                f"{ref_label}": "⏳ Ölçüm Bekleniyor",
-               "MetaCast": "--" if "Tüm" in selected_param else (f"{mc_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{mc_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{mc_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{mc_p:.1f} {unit_future}"))),
-                "ECMWF": "--" if "Tüm" in selected_param else (f"{e_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{e_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{e_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{e_p:.1f} {unit_future}"))),
-                "GFS": "--" if "Tüm" in selected_param else (f"{g_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{g_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{g_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{g_p:.1f} {unit_future}"))),
-                "ICON": "--" if "Tüm" in selected_param else (f"{i_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{i_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{i_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{i_p:.1f} {unit_future}"))),
-                "Kazanan": "⏳ Henüz Ölçülmedi",
+                f"{ref_label}": ref_missing_txt,
+                "MetaCast": "--" if "Bileşik" in selected_param else (f"{mc_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{mc_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{mc_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{mc_p:.1f} {unit_future}"))),
+                "ECMWF": "--" if "Bileşik" in selected_param else (f"{e_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{e_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{e_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{e_p:.1f} {unit_future}"))),
+                "GFS": "--" if "Bileşik" in selected_param else (f"{g_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{g_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{g_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{g_p:.1f} {unit_future}"))),
+                "ICON": "--" if "Bileşik" in selected_param else (f"{i_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{i_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{i_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{i_p:.1f} {unit_future}"))),
+                "Kazanan": winner_missing_txt,
                 "MetaCast Sapması": "--",
             })
 
@@ -2173,6 +2186,12 @@ if mode == "Model Kıyaslama Arenası":
         c2.metric("ECMWF", f"%{win_counts['ECMWF']/verified_rounds*100:.1f}")
         c3.metric("GFS", f"%{win_counts['GFS']/verified_rounds*100:.1f}")
         c4.metric("ICON", f"%{win_counts['ICON']/verified_rounds*100:.1f}")
+    elif chosen_d_obj is not None and chosen_d_obj <= today_date:
+        c1.metric("MetaCast", "Gözlem Eksik")
+        c1.caption("Bu tarih için yer ölçümü bulunamadı")
+        c2.metric("ECMWF", "--")
+        c3.metric("GFS", "--")
+        c4.metric("ICON", "--")
     else:
         c1.metric("MetaCast", "Gelecek Tarih")
         c1.caption("Yer ölçümü bekleniyor")
