@@ -1782,11 +1782,11 @@ if mode == "Model Kıyaslama Arenası":
     selected_param = st.radio(
         "Kıyaslanacak Meteorolojik Durum:",
         [
+            "🏆 Bileşik Genel Başarı (Normalize)",
             "💨 Rüzgâr Hamlesi (km/s)",
             "🌡️ Hava Sıcaklığı (°C)",
             "🌧️ Yağış Miktarı (mm)",
             "⏱️ Yüzey Basıncı (hPa)",
-            "🏆 Bileşik Genel Başarı (şimdilik devre dışı)",
         ],
         horizontal=True,
     )
@@ -1885,14 +1885,167 @@ if mode == "Model Kıyaslama Arenası":
         number = _arena_number(value)
         return f"{number:.1f} {unit}" if number is not None else "Veri yok"
 
-    if "Bileşik" in selected_param:
-        st.info(
-            "Bileşik başarı puanı şimdilik devre dışı. Parametreleri birleştiren ağırlıklar "
-            "bağımsız gözlem verisiyle bilimsel olarak doğrulanmadan puan veya sıralama üretmeyeceğiz."
+    # Şimdiye kadarki tüm doğrulanmış saatler üzerinden kümülatif başarı özeti
+    cum_wins = {"MetaCast": 0.0, "ECMWF": 0.0, "GFS": 0.0, "ICON": 0.0}
+    cum_err_sum = {"MetaCast": 0.0, "ECMWF": 0.0, "GFS": 0.0, "ICON": 0.0}
+    cum_verified_hours = 0
+    total_db_obs_count = len(past_logs_dict)
+
+    try:
+        conn_cum = sqlite3.connect("data/metacast_logs.db")
+        db_cols = [c[1] for c in conn_cum.execute("PRAGMA table_info(validation_logs)").fetchall()]
+        has_db_models = all(
+            col in db_cols
+            for col in ("obs_temp", "mc_temp", "ecmwf_temp", "gfs_temp", "icon_temp")
         )
-        st.caption("Rüzgâr, sıcaklık, yağış veya basınç seçeneklerinden birini seçerek mevcut değerleri görebilirsin.")
-        st.stop()
+        if has_db_models:
+            df_db_all = pd.read_sql_query(
+                "SELECT timestamp, obs_temp, obs_gust, mc_temp, ecmwf_temp, gfs_temp, icon_temp, "
+                "mc_gust, ecmwf_gust, gfs_gust, icon_gust FROM validation_logs "
+                "WHERE obs_temp IS NOT NULL OR obs_gust IS NOT NULL",
+                conn_cum,
+            )
+        else:
+            df_db_all = pd.DataFrame()
+        conn_cum.close()
+    except Exception:
+        df_db_all = pd.DataFrame()
+
+    seen_cum_hours = set()
+    if not df_db_all.empty:
+        for _, dbr in df_db_all.iterrows():
+            hk_db = str(dbr["timestamp"])[:13]
+            if hk_db in seen_cum_hours:
+                continue
+            errs_h = {"MetaCast": [], "ECMWF": [], "GFS": [], "ICON": []}
+            if pd.notna(dbr.get("obs_temp")) and pd.notna(dbr.get("mc_temp")):
+                ot = float(dbr["obs_temp"])
+                errs_h["MetaCast"].append(abs(float(dbr["mc_temp"]) - ot) / 2.0)
+                errs_h["ECMWF"].append(abs(float(dbr["ecmwf_temp"]) - ot) / 2.0)
+                errs_h["GFS"].append(abs(float(dbr["gfs_temp"]) - ot) / 2.0)
+                errs_h["ICON"].append(abs(float(dbr["icon_temp"]) - ot) / 2.0)
+            if pd.notna(dbr.get("obs_gust")) and pd.notna(dbr.get("mc_gust")):
+                og = float(dbr["obs_gust"])
+                errs_h["MetaCast"].append(abs(float(dbr["mc_gust"]) - og) / 10.0)
+                errs_h["ECMWF"].append(abs(float(dbr["ecmwf_gust"]) - og) / 10.0)
+                errs_h["GFS"].append(abs(float(dbr["gfs_gust"]) - og) / 10.0)
+                errs_h["ICON"].append(abs(float(dbr["icon_gust"]) - og) / 10.0)
+            if errs_h["MetaCast"]:
+                seen_cum_hours.add(hk_db)
+                cum_verified_hours += 1
+                mean_h = {m: float(np.mean(v)) for m, v in errs_h.items()}
+                for m, val_e in mean_h.items():
+                    cum_err_sum[m] += val_e
+                best_e = min(mean_h.values())
+                winners_h = [m for m, val_e in mean_h.items() if abs(val_e - best_e) < 1e-6]
+                for w_m in winners_h:
+                    cum_wins[w_m] += 1.0 / len(winners_h)
+
+    # Açık NWP penceresindeki (son 5 gün) geçmiş saatleri de eksikse kümülatif havuza ekle
+    for _, r_all in df_raw.iterrows():
+        dt_all = pd.to_datetime(r_all["time"])
+        if dt_all > now_real_dt:
+            continue
+        hk_all = dt_all.strftime("%Y-%m-%d %H")
+        if hk_all in seen_cum_hours:
+            continue
+
+        o_t_all, o_g_all, o_pr_all, o_p_all = None, None, None, None
+        if hk_all in ltat_24h_hist:
+            m_rec = ltat_24h_hist[hk_all]
+            o_t_all, o_g_all = m_rec.get("temp"), m_rec.get("gust")
+            o_pr_all, o_p_all = m_rec.get("precip"), m_rec.get("pressure")
+        elif hk_all in past_logs_dict:
+            o_t_all = past_logs_dict[hk_all].get("temp")
+            o_g_all = past_logs_dict[hk_all].get("gust")
+            o_pr_all = past_logs_dict[hk_all].get("precip")
+
+        if o_t_all is None and o_g_all is None and o_pr_all is None and o_p_all is None:
+            continue
+
+        w_dir_all = float(r_all.get("wind_direction_10m_ecmwf_ifs025", r_all.get("wind_direction_10m_gfs_seamless", 0.0)) or 0.0)
+        c_cov_all = float(r_all.get("cloud_cover_ecmwf_ifs025", r_all.get("cloud_cover_gfs_seamless", 50.0)) or 50.0)
+        if is_merkez_arena and (o_t_all is not None or o_g_all is not None):
+            o_t_all, o_g_all, _ = transfer_erhac_to_merkez(o_t_all, o_g_all, 0.0, w_dir_all, c_cov_all, dt_all.hour)
+
+        errs_h = {"MetaCast": [], "ECMWF": [], "GFS": [], "ICON": []}
+        if o_t_all is not None:
+            et = float(r_all.get("temperature_2m_ecmwf_ifs025", o_t_all))
+            gt = float(r_all.get("temperature_2m_gfs_seamless", o_t_all))
+            it = float(r_all.get("temperature_2m_icon_seamless", o_t_all))
+            mct = float(np.median([et, gt, it]))
+            for m, pv in (("MetaCast", mct), ("ECMWF", et), ("GFS", gt), ("ICON", it)):
+                errs_h[m].append(abs(pv - o_t_all) / 2.0)
+        if o_g_all is not None:
+            eg = float(r_all.get("wind_gusts_10m_ecmwf_ifs025", o_g_all))
+            gg = float(r_all.get("wind_gusts_10m_gfs_seamless", o_g_all))
+            ig = float(r_all.get("wind_gusts_10m_icon_seamless", o_g_all))
+            mcg = float(np.median([eg, gg, ig])) * (0.88 if is_merkez_arena else 1.0)
+            for m, pv in (("MetaCast", mcg), ("ECMWF", eg), ("GFS", gg), ("ICON", ig)):
+                errs_h[m].append(abs(pv - o_g_all) / 10.0)
+        if o_pr_all is not None:
+            epr = float(r_all.get("precipitation_ecmwf_ifs025", 0.0) or 0.0)
+            gpr = float(r_all.get("precipitation_gfs_seamless", 0.0) or 0.0)
+            ipr = float(r_all.get("precipitation_icon_seamless", 0.0) or 0.0)
+            mcpr = float(np.median([epr, gpr, ipr])) * (0.78 if is_merkez_arena else 1.0)
+            for m, pv in (("MetaCast", mcpr), ("ECMWF", epr), ("GFS", gpr), ("ICON", ipr)):
+                errs_h[m].append(abs(pv - o_pr_all) / 1.5)
+        if o_p_all is not None:
+            ep = float(r_all.get("surface_pressure_ecmwf_ifs025", o_p_all))
+            gp = float(r_all.get("surface_pressure_gfs_seamless", o_p_all))
+            ip = float(r_all.get("surface_pressure_icon_seamless", o_p_all))
+            mcp = float(np.median([ep, gp, ip]))
+            for m, pv in (("MetaCast", mcp), ("ECMWF", ep), ("GFS", gp), ("ICON", ip)):
+                errs_h[m].append(abs(pv - o_p_all) / 3.0)
+
+        if errs_h["MetaCast"]:
+            seen_cum_hours.add(hk_all)
+            cum_verified_hours += 1
+            mean_h = {m: float(np.mean(v)) for m, v in errs_h.items()}
+            for m, val_e in mean_h.items():
+                cum_err_sum[m] += val_e
+            best_e = min(mean_h.values())
+            winners_h = [m for m, val_e in mean_h.items() if abs(val_e - best_e) < 1e-6]
+            for w_m in winners_h:
+                cum_wins[w_m] += 1.0 / len(winners_h)
+
+    st.markdown("### 📊 Şimdiye Kadarki Toplam Başarı Oranı (Kümülatif Arşiv)")
+    if cum_verified_hours > 0:
+        cm1, cm2, cm3, cm4 = st.columns(4)
+        cm1.metric(
+            "🏆 MetaCast Toplam Başarı",
+            f"%{cum_wins['MetaCast'] / cum_verified_hours * 100:.1f}",
+            f"sMAE: {cum_err_sum['MetaCast'] / cum_verified_hours:.2f} σ",
+            delta_color="inverse",
+        )
+        cm2.metric(
+            "ECMWF Toplam",
+            f"%{cum_wins['ECMWF'] / cum_verified_hours * 100:.1f}",
+            f"sMAE: {cum_err_sum['ECMWF'] / cum_verified_hours:.2f} σ",
+            delta_color="inverse",
+        )
+        cm3.metric(
+            "GFS Toplam",
+            f"%{cum_wins['GFS'] / cum_verified_hours * 100:.1f}",
+            f"sMAE: {cum_err_sum['GFS'] / cum_verified_hours:.2f} σ",
+            delta_color="inverse",
+        )
+        cm4.metric(
+            "ICON Toplam",
+            f"%{cum_wins['ICON'] / cum_verified_hours * 100:.1f}",
+            f"sMAE: {cum_err_sum['ICON'] / cum_verified_hours:.2f} σ",
+            delta_color="inverse",
+        )
+        st.caption(
+            f"Toplam **{cum_verified_hours} doğrulanmış saat** üzerinden hesaplandı "
+            f"(SQLite arşivinde toplam {total_db_obs_count} istasyon kaydı mevcut). "
+            f"Düşük sMAE (σ) değeri gözleme daha yakın tahmini gösterir."
+        )
     else:
+        st.info(f"Arşivde {total_db_obs_count} istasyon ölçümü bulunuyor; çoklu model eşleşmesi biriktikçe kümülatif oran hesaplanacak.")
+
+    st.markdown("---")
+    if True:
         ref_number = _arena_number(ref_val)
         model_values = [v_mc, v_ec, v_gfs, v_icon]
         model_labels = ["MetaCast", "ECMWF", "GFS", "ICON"]
@@ -2067,7 +2220,7 @@ if mode == "Model Kıyaslama Arenası":
         elif "Basınç" in selected_param:
             is_past = act_p is not None
         else:
-            is_past = (act_g is not None) and (act_t is not None)
+            is_past = any(v is not None for v in (act_g, act_t, act_pr, act_p))
 
         if is_past:
             verified_rounds += 1
@@ -2081,39 +2234,71 @@ if mode == "Model Kıyaslama Arenası":
             if "Rüzg" in selected_param:
                 c_unit = "km/s"
                 c_ref, c_mc, c_ec, c_gfs, c_icon = act_g, mc_g, e_g, g_g, i_g
+                diffs_row = {"MetaCast": round(abs(c_mc - c_ref), 1), "ECMWF": round(abs(c_ec - c_ref), 1), "GFS": round(abs(c_gfs - c_ref), 1), "ICON": round(abs(c_icon - c_ref), 1)}
+                ref_disp = f"{c_ref:.1f} {c_unit}"
+                mc_disp, ec_disp, gfs_disp, icon_disp = f"{c_mc:.1f} {c_unit}", f"{c_ec:.1f} {c_unit}", f"{c_gfs:.1f} {c_unit}", f"{c_icon:.1f} {c_unit}"
+                dev_disp = f"±{diffs_row['MetaCast']:.1f} {c_unit}"
+                tie_tol = 0.05
             elif "Sıcak" in selected_param:
                 c_unit = "°C"
                 c_ref, c_mc, c_ec, c_gfs, c_icon = act_t, mc_t, e_t, g_t, i_t
+                diffs_row = {"MetaCast": round(abs(c_mc - c_ref), 1), "ECMWF": round(abs(c_ec - c_ref), 1), "GFS": round(abs(c_gfs - c_ref), 1), "ICON": round(abs(c_icon - c_ref), 1)}
+                ref_disp = f"{c_ref:.1f} {c_unit}"
+                mc_disp, ec_disp, gfs_disp, icon_disp = f"{c_mc:.1f} {c_unit}", f"{c_ec:.1f} {c_unit}", f"{c_gfs:.1f} {c_unit}", f"{c_icon:.1f} {c_unit}"
+                dev_disp = f"±{diffs_row['MetaCast']:.1f} {c_unit}"
+                tie_tol = 0.05
             elif "Yağış" in selected_param:
                 c_unit = "mm"
                 c_ref, c_mc, c_ec, c_gfs, c_icon = act_pr, mc_pr, e_pr, g_pr, i_pr
+                diffs_row = {"MetaCast": round(abs(c_mc - c_ref), 1), "ECMWF": round(abs(c_ec - c_ref), 1), "GFS": round(abs(c_gfs - c_ref), 1), "ICON": round(abs(c_icon - c_ref), 1)}
+                ref_disp = f"{c_ref:.1f} {c_unit}"
+                mc_disp, ec_disp, gfs_disp, icon_disp = f"{c_mc:.1f} {c_unit}", f"{c_ec:.1f} {c_unit}", f"{c_gfs:.1f} {c_unit}", f"{c_icon:.1f} {c_unit}"
+                dev_disp = f"±{diffs_row['MetaCast']:.1f} {c_unit}"
+                tie_tol = 0.05
             elif "Basınç" in selected_param:
                 c_unit = "hPa"
                 c_ref, c_mc, c_ec, c_gfs, c_icon = act_p, mc_p, e_p, g_p, i_p
-            else:
-                c_unit = "Puan"
-                p_ref = act_p if act_p is not None else mc_p
-                e_mc = abs(mc_g - act_g) + abs(mc_t - act_t) * 3.0 + abs(mc_p - p_ref) * 0.8
-                e_ec = abs(e_g - act_g) + abs(e_t - act_t) * 3.0 + abs(e_p - p_ref) * 0.8
-                e_gf = abs(g_g - act_g) + abs(g_t - act_t) * 3.0 + abs(g_p - p_ref) * 0.8
-                e_ic = abs(i_g - act_g) + abs(i_t - act_t) * 3.0 + abs(i_p - p_ref) * 0.8
-                c_ref = 100.0
-                c_mc = round(max(0.0, 100.0 - e_mc), 1)
-                c_ec = round(max(0.0, 100.0 - e_ec), 1)
-                c_gfs = round(max(0.0, 100.0 - e_gf), 1)
-                c_icon = round(max(0.0, 100.0 - e_ic), 1)
-            if "Bileşik" in selected_param:
-                diffs_row = {"MetaCast": round(100 - c_mc, 1), "ECMWF": round(100 - c_ec, 1), "GFS": round(100 - c_gfs, 1), "ICON": round(100 - c_icon, 1)}
-            else:
                 diffs_row = {"MetaCast": round(abs(c_mc - c_ref), 1), "ECMWF": round(abs(c_ec - c_ref), 1), "GFS": round(abs(c_gfs - c_ref), 1), "ICON": round(abs(c_icon - c_ref), 1)}
+                ref_disp = f"{c_ref:.1f} {c_unit}"
+                mc_disp, ec_disp, gfs_disp, icon_disp = f"{c_mc:.1f} {c_unit}", f"{c_ec:.1f} {c_unit}", f"{c_gfs:.1f} {c_unit}", f"{c_icon:.1f} {c_unit}"
+                dev_disp = f"±{diffs_row['MetaCast']:.1f} {c_unit}"
+                tie_tol = 0.05
+            else:
+                norm_parts = {"MetaCast": [], "ECMWF": [], "GFS": [], "ICON": []}
+                obs_parts = []
+                if act_t is not None:
+                    obs_parts.append(f"{act_t:.1f}°C")
+                    for m, pv in (("MetaCast", mc_t), ("ECMWF", e_t), ("GFS", g_t), ("ICON", i_t)):
+                        norm_parts[m].append(abs(pv - act_t) / 2.0)
+                if act_g is not None:
+                    obs_parts.append(f"{act_g:.0f} km/s")
+                    for m, pv in (("MetaCast", mc_g), ("ECMWF", e_g), ("GFS", g_g), ("ICON", i_g)):
+                        norm_parts[m].append(abs(pv - act_g) / 10.0)
+                if act_pr is not None:
+                    obs_parts.append(f"{act_pr:.1f} mm")
+                    for m, pv in (("MetaCast", mc_pr), ("ECMWF", e_pr), ("GFS", g_pr), ("ICON", i_pr)):
+                        norm_parts[m].append(abs(pv - act_pr) / 1.5)
+                if act_p is not None:
+                    obs_parts.append(f"{act_p:.0f} hPa")
+                    for m, pv in (("MetaCast", mc_p), ("ECMWF", e_p), ("GFS", g_p), ("ICON", i_p)):
+                        norm_parts[m].append(abs(pv - act_p) / 3.0)
 
-            if "Yağış" in selected_param and c_ref == 0.0 and max(c_mc, c_ec, c_gfs, c_icon) <= 0.05:
+                diffs_row = {m: round(float(np.mean(v)), 3) for m, v in norm_parts.items()}
+                ref_disp = " | ".join(obs_parts)
+                mc_disp = f"{diffs_row['MetaCast']:.2f} σ"
+                ec_disp = f"{diffs_row['ECMWF']:.2f} σ"
+                gfs_disp = f"{diffs_row['GFS']:.2f} σ"
+                icon_disp = f"{diffs_row['ICON']:.2f} σ"
+                dev_disp = f"{diffs_row['MetaCast']:.2f} σ"
+                tie_tol = 0.02
+
+            if "Yağış" in selected_param and act_pr == 0.0 and max(mc_pr, e_pr, g_pr, i_pr) <= 0.05:
                 row_winner_txt = "🤝 Konsensüs (Kuru)"
                 for m in win_counts:
                     win_counts[m] += 0.25
             else:
                 min_err_val = min(diffs_row.values())
-                tied_models = [m for m, err in diffs_row.items() if abs(err - min_err_val) <= 0.05]
+                tied_models = [m for m, err in diffs_row.items() if abs(err - min_err_val) <= tie_tol]
                 share_point = 1.0 / len(tied_models)
                 if len(tied_models) > 1:
                     row_winner_txt = f"🤝 {' & '.join(tied_models)}"
@@ -2126,13 +2311,13 @@ if mode == "Model Kıyaslama Arenası":
 
             table_records.append({
                 "Tarih & Saat": row_time_display,
-                f"{ref_label}": f"{c_ref:.1f} {c_unit}",
-                "MetaCast": f"{c_mc:.1f} {c_unit}",
-                "ECMWF": f"{c_ec:.1f} {c_unit}",
-                "GFS": f"{c_gfs:.1f} {c_unit}",
-                "ICON": f"{c_icon:.1f} {c_unit}",
+                f"{ref_label}": ref_disp,
+                "MetaCast": mc_disp,
+                "ECMWF": ec_disp,
+                "GFS": gfs_disp,
+                "ICON": icon_disp,
                 "Kazanan": row_winner_txt,
-                "MetaCast Sapması": f"±{diffs_row['MetaCast']:.1f} {c_unit}",
+                "MetaCast Sapması": dev_disp,
             })
         else:
             is_future_hour = dt_val > now_real_dt
