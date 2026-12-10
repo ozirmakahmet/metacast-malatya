@@ -3451,18 +3451,20 @@ else:
         df["precip_type"] = pd.Series(precip_types, index=df.index)
         is_snow_phase = df["precip_type"].str.contains("Kar", na=False).astype(int)
         hail_potential = (df["precip_type"] == "⚡ Dolu / Süper Hücre").astype(int)
-        frost_index = ((temp.values <= 1.5) & (cloud_cover.values <= 35.0) & (w_speed_series.values <= 14.0)).astype(float)
-    dew_depression = np.clip(temp.values - dew_point_series.values, 0.0, 25.0)
-    X_input = np.column_stack([
-        w_speed_series.values,
-        pressure_diff.values,
-        mountain_blockage.values,
-        gust_factor.values,
-        is_snow_phase.values,
-        hail_potential.values,
-        frost_index,
-        dew_depression,
-    ])[:, :len(weights)]
+        _cc_col = next((c for c in df.columns if "cloud_cover" in c), None)
+        _cc_vals = df[_cc_col].astype(float).fillna(50.0).values if _cc_col else np.full(len(df), 50.0)
+        frost_index = ((temp.values <= 1.5) & (_cc_vals <= 35.0) & (w_speed_series.values <= 14.0)).astype(float)
+        dew_depression = np.clip(temp.values - dew_point_series.values, 0.0, 25.0)
+        X_input = np.column_stack([
+            w_speed_series.values,
+            pressure_diff.values,
+            mountain_blockage.values,
+            gust_factor.values,
+            is_snow_phase.values,
+            hail_potential.values,
+            frost_index,
+            dew_depression,
+        ])[:, :len(weights)]
         X_norm = (X_input - mean) / std
         probabilities = sigmoid(np.dot(X_norm, weights) + bias) * 100.0
     
