@@ -780,7 +780,8 @@ def diagnose_forecast_error_malatya(
     }
 def init_learning_memory_db():
     """2020-2026 temel iklim bilgisinin üzerine canlı saha hatalarını ve nedenlerini biriktiren SQLite tablosu."""
-    conn = sqlite3.connect("metacast_learning_memory.db")
+    os.makedirs("data", exist_ok=True)
+    conn = sqlite3.connect("data/metacast_logs.db")
     cur = conn.cursor()
     cur.execute("""
         CREATE TABLE IF NOT EXISTS forecast_error_memory (
@@ -812,9 +813,8 @@ def save_and_query_learning_memory(
 ):
     """Fiziksel sınır filtresi, dairesel rüzgâr eşleşmesi ve sönümlemeli hafıza sorgusu yapar."""
     init_learning_memory_db()
-    conn = sqlite3.connect("metacast_learning_memory.db")
+    conn = sqlite3.connect("data/metacast_logs.db")
     cur = conn.cursor()
-
     hour_prefix = closed_hour_tag if closed_hour_tag else datetime.now(TR_TZ).strftime("%Y-%m-%d %H")
     now_str = f"{hour_prefix}:00"
     # 1. Fiziksel aykırı değer (outlier) koruması: sensör hatası/kesintisini öğrenme setine sokma
@@ -1538,7 +1538,7 @@ try:
     std = np.array(payload["std"])
     last_calib_str = payload.get("last_calibrated_timestamp", "İlk Kurulum")
     total_calib_logs = payload.get("total_logs_trained", 0)
-    if payload.get("season_profile") != "Winter-Weighted Malatya Basin v3 (Station-Calibrated)":
+    if payload.get("season_profile") != "Winter-Weighted Malatya Basin v4 (Lead-Time Calibrated)":
         try:
             from src.train import retrain_from_logs
             retrain_from_logs(min_new_records=0)
@@ -2063,13 +2063,17 @@ if mode == "Akademik Doğrulama Modu":
     )
 
     vm = payload.get("validation_metrics", {})
+    if not vm or "tp" not in vm:
+        st.warning("Doğrulama metrikleri henüz hesaplanmamış. `python src/train.py` çalıştırıldığında 2024 kör test sonuçları burada görüntülenecektir.")
+        st.stop()
+
     z = [
-        [int(vm.get("tn", 7302)), int(vm.get("fp", 142))],
-        [int(vm.get("fn", 98)), int(vm.get("tp", 1242))],
+        [int(vm["tn"]), int(vm["fp"])],
+        [int(vm["fn"]), int(vm["tp"])],
     ]
     tn_val, fp_val = z[0][0], z[0][1]
     fn_val, tp_val = z[1][0], z[1][1]
-    brier_val = float(vm.get("brier", 0.084))
+    brier_val = float(vm.get("brier", 0.0))
     pod_pct = (tp_val / (tp_val + fn_val)) * 100.0 if (tp_val + fn_val) > 0 else 0.0
     far_pct = (fp_val / (tp_val + fp_val)) * 100.0 if (tp_val + fp_val) > 0 else 0.0
     csi_val = tp_val / (tp_val + fp_val + fn_val) if (tp_val + fp_val + fn_val) > 0 else 0.0
@@ -2362,16 +2366,18 @@ if mode == "AI Rota Asistanı":
 
     if high_risk_segs:
         worst = high_risk_segs[0]
+        worst_elev_txt = f"{worst['elev']} m" if worst.get("elev") is not None else "rakım verisi yok"
         risk_summary_text = (
-            f"⚠️ **Kritik Yol Uyarısı:** Yolculuğun yaklaşık **{worst['km']}. kilometresinde ({worst['place']}, {worst['elev']} m)** "
+            f"⚠️ **Kritik Yol Uyarısı:** Yolculuğun yaklaşık **{worst['km']}. kilometresinde ({worst['place']}, {worst_elev_txt})** "
             f"saat **{worst['eta_time']}** civarında sıcaklık **{worst['temp']}°C** seviyesine inerken **{', '.join(worst['risks'])}** bekleniyor. "
             f"Kış lastiği/zincir ve geçit bölgesinde düşük hız şarttır."
         )
         box_border = "#ef4444"
     elif med_risk_segs:
         warn = med_risk_segs[0]
+        warn_elev_txt = f"{warn['elev']} m" if warn.get("elev") is not None else "rakım verisi yok"
         risk_summary_text = (
-            f"🟡 **Dikkatli Sürüş Uyarısı:** **{warn['place']} ({warn['elev']} m)** geçişinde saat **{warn['eta_time']}** civarında "
+            f"🟡 **Dikkatli Sürüş Uyarısı:** **{warn['place']} ({warn_elev_txt})** geçişinde saat **{warn['eta_time']}** civarında "
             f"**{', '.join(warn['risks'])}** görülecek; takip mesafesini artırın."
         )
         box_border = "#f59e0b"
@@ -3114,7 +3120,7 @@ else:
             st.session_state["last_logged_mem_stats"] = mem_stats
             st.session_state["watchdog_latest_diag"] = diag
             st.session_state["watchdog_loc_tag"] = dist_tag
-            st.rerun()
+            st.rerun(scope="app")
         else:
             mem_stats = st.session_state.get(
                 "last_logged_mem_stats",
