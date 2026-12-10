@@ -1,41 +1,43 @@
 {
   "weights": [
-    0.397507,
-    -0.088752,
-    -0.115614,
-    0.035738,
-    0.694368,
-    0.001462
+    0.518813,
+    -0.2724,
+    -0.339784,
+    0.075964,
+    2.666355,
+    -0.000316
   ],
-  "bias": -4.170267,
+  "bias": -2.469127,
   "mean": [
-    6.124475,
-    -0.00023,
-    0.437442,
-    2.887138,
+    6.123666,
+    0.000116,
+    0.437553,
+    2.886452,
     0.0,
     0.0
   ],
   "std": [
-    3.817573,
-    1.101318,
-    0.399601,
-    1.020622,
+    3.817976,
+    1.100959,
+    0.399593,
+    1.02071,
     1.0,
     1.0
   ],
-  "last_calibrated_timestamp": "2026-12-10 22:17",
-  "total_logs_trained": 52710,
-  "live_station_records": 678,
+  "optimal_threshold": 0.44,
+  "last_calibrated_timestamp": "2026-12-10 22:37",
+  "total_logs_trained": 52792,
+  "live_station_records": 716,
   "validation_metrics": {
-    "tn": 8734,
-    "fp": 0,
-    "fn": 50,
-    "tp": 0,
-    "brier": 0.0054,
-    "pod": 0.0,
-    "far": 0.0,
-    "csi": 0.0
+    "tn": 8576,
+    "fp": 120,
+    "fn": 46,
+    "tp": 42,
+    "brier": 0.0202,
+    "pod": 47.7,
+    "far": 74.1,
+    "csi": 0.202,
+    "threshold": 0.44
   },
-  "season_profile": "Winter-Weighted Malatya Basin v3 (Station-Calibrated)"
+  "season_profile": "Winter-Weighted Malatya Basin v4 (Lead-Time Calibrated)"
 }
