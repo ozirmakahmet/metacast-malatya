@@ -29,11 +29,6 @@ jobs:
         run: |
           python src/cron_logger.py
 
-      - name: MGM Malatya Ham Gözlemlerini Arşivle
-        continue-on-error: true
-        run: |
-          python src/mgm_observation_collector.py
-
       - name: Model Ağırlıklarını ve 2024 Doğrulamasını Güncelle (v4)
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%H)" = "00" ] || ! grep -q "v4 (Lead-Time Calibrated)" models/metacast_weights.json 2>/dev/null; then
