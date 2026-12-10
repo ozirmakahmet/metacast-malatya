@@ -1673,8 +1673,8 @@ try:
     std = np.array(payload["std"])
     last_calib_str = payload.get("last_calibrated_timestamp", "İlk Kurulum")
     total_calib_logs = payload.get("total_logs_trained", 0)
-    if payload.get("season_profile") != "Winter-Weighted Malatya Basin v4 (Lead-Time Calibrated)":
-        try:
+    optimal_thr_pct = float(payload.get("optimal_threshold", 0.35)) * 100.0
+    if payload.get("season_profile") != "Winter-Weighted Malatya Basin v5 (Basin-Wide Calibrated)":
             from src.train import retrain_from_logs
             retrain_from_logs(min_new_records=0)
             with open("models/metacast_weights.json", "r", encoding="utf-8") as f:
@@ -2252,7 +2252,7 @@ if mode == "Akademik Doğrulama Modu":
 
     with col_chart:
         st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>⚖️ Eğitilmiş Model Katsayıları (metacast_weights.json)</div>", unsafe_allow_html=True)
-        feat_names = ["Taban Rüzgâr", "Basınç ΔP", "Beydağları Blokaj", "Hamle Oranı", "Kar Fazı", "Konvektif Dolu"]
+        feat_names = ["Taban Rüzgâr", "Basınç ΔP", "Beydağları Blokaj", "Hamle Oranı", "Kar Fazı", "Konvektif Dolu", "Zirai Don", "Çiy Açığı"][:len(weights)]
         w_vals = [round(float(x), 3) for x in weights]
         bar_cols = ["#ff5252" if v >= 0 else "#00e676" for v in w_vals]
         fig_perf = go.Figure([go.Bar(x=feat_names, y=w_vals, marker_color=bar_cols, text=w_vals, textposition="auto")])
@@ -2311,9 +2311,9 @@ if mode == "What-If Laboratuvarı":
     sim_is_snow = 1.0 if sim_temp <= 1.5 else 0.0
     sim_hail_pot = 1.0 if (sim_cape >= 900.0 and sim_temp >= 18.0 and sim_gust >= 40.0) else 0.0
 
-    sim_X = np.array([sim_speed, sim_pres_diff, sim_blockage, sim_gust_factor, sim_is_snow, sim_hail_pot])
-    sim_X_norm = (sim_X - mean) / std
-    sim_prob = float(sigmoid(np.dot(sim_X_norm, weights) + bias) * 100.0)
+    sim_frost_idx = 1.0 if (sim_temp <= 1.5 and sim_cloud <= 35 and sim_speed <= 14.0) else 0.0
+    sim_dew_dep = 2.0 if sim_cloud <= 35 else 6.0
+    sim_X = np.array([sim_speed, sim_pres_diff, sim_blockage, sim_gust_factor, sim_is_snow, sim_hail_pot, sim_frost_idx, sim_dew_dep][:len(weights)])
 
     is_blocked = sim_blockage >= 0.70 and sim_pres_diff > -3.0
     frost_intensity = float(sigmoid((1.8 - sim_temp) * 1.4 + (35.0 - sim_cloud) * 0.05) * 100.0) if (sim_temp <= 1.5 and sim_cloud <= 35) else 0.0
@@ -3039,6 +3039,10 @@ else:
     # 3. Üst Seviye Rüzgâr Aktarımı (850 hPa Jet + Derin Karışım Tabakası -> Yer Hamlesi Riski)
     momentum_transfer_risk = ((w850_s >= 55.0) & (blh_s >= 1200.0)).astype(int)
     
+    _cc_col = next((c for c in df.columns if "cloud_cover" in c), None)
+    _cc_vals = df[_cc_col].astype(float).fillna(50.0).values if _cc_col else np.full(len(df), 50.0)
+    frost_index = ((temp.values <= 1.5) & (_cc_vals <= 35.0) & (w_speed_series.values <= 14.0)).astype(float)
+    dew_depression = np.clip(temp.values - dew_point_series.values, 0.0, 25.0)
     X_input = np.column_stack([
         w_speed_series.values,
         pressure_diff.values,
@@ -3046,7 +3050,9 @@ else:
         gust_factor.values,
         is_snow_phase.values,
         hail_potential.values,
-    ])
+        frost_index,
+        dew_depression,
+    ])[:, :len(weights)]
     
     X_norm = (X_input - mean) / std
     probabilities = sigmoid(np.dot(X_norm, weights) + bias) * 100.0
@@ -3443,10 +3449,18 @@ else:
         df["precip_type"] = pd.Series(precip_types, index=df.index)
         is_snow_phase = df["precip_type"].str.contains("Kar", na=False).astype(int)
         hail_potential = (df["precip_type"] == "⚡ Dolu / Süper Hücre").astype(int)
-        X_input = np.column_stack([
-            w_speed_series.values, pressure_diff.values, mountain_blockage.values,
-            gust_factor.values, is_snow_phase.values, hail_potential.values,
-        ])
+        frost_index = ((temp.values <= 1.5) & (cloud_cover.values <= 35.0) & (w_speed_series.values <= 14.0)).astype(float)
+    dew_depression = np.clip(temp.values - dew_point_series.values, 0.0, 25.0)
+    X_input = np.column_stack([
+        w_speed_series.values,
+        pressure_diff.values,
+        mountain_blockage.values,
+        gust_factor.values,
+        is_snow_phase.values,
+        hail_potential.values,
+        frost_index,
+        dew_depression,
+    ])[:, :len(weights)]
         X_norm = (X_input - mean) / std
         probabilities = sigmoid(np.dot(X_norm, weights) + bias) * 100.0
     
