@@ -90,7 +90,7 @@ def build_features_and_labels(df):
     convective_rain_storm = (precip >= 2.5) & (w_gust >= 35.0)
     unblocked_windstorm = (w_gust >= 48.0) & (mountain_blockage < 0.65)
 
-    y = (heavy_snow_or_ice | convective_rain_storm | unblocked_windstorm).astype(float).values
+    y = np.asarray(heavy_snow_or_ice | convective_rain_storm | unblocked_windstorm, dtype=float)
 
     # Kış aylarına (Kasım, Aralık, Ocak, Şubat, Mart) 3.0x eğitim ağırlığı
     months = df["time"].dt.month.values
