@@ -34,7 +34,15 @@ jobs:
         run: |
           python src/mgm_observation_collector.py
 
-      - name: Veritabanını Depoya Kaydet (Commit & Push)
+      - name: Model Ağırlıklarını ve 2024 Doğrulamasını Güncelle (v4)
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%H)" = "00" ] || ! grep -q "v4 (Lead-Time Calibrated)" models/metacast_weights.json 2>/dev/null; then
+            python src/train.py
+          else
+            echo "v4 modeli güncel; günlük kalibrasyon saati (00:00 UTC) bekleniyor."
+          fi
+
+      - name: Veritabanını ve Modeli Depoya Kaydet (Commit & Push)
         run: |
           git config --global user.name "MetaCast-Bot"
           git config --global user.email "bot@metacast.local"
