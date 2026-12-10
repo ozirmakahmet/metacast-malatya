@@ -2431,11 +2431,9 @@ if mode == "AI Rota Asistanı":
             st_elev_txt = f"{st_meta['elev']} m" if st_meta.get("elev") is not None else "Saha rakımı doğrulanmadı"
             obs = st_meta.get("live_obs")
             if obs and obs.get("temp") is not None:
-                obs_html = (
-                    f"<br><b>Canlı MGM ({obs['rasat_time']}):</b> {obs['temp']:.1f}°C"
-                    f"{f' | Nem: %{obs[\"humidity\"]:.0f}' if obs.get('humidity') is not None else ''}"
-                    f"{f' | Rüzgâr: {obs[\"wind_kmh\"]:.1f} km/s' if obs.get('wind_kmh') is not None else ''}"
-                )
+                hum_txt = f" | Nem: %{obs['humidity']:.0f}" if obs.get("humidity") is not None else ""
+                wind_txt = f" | Rüzgâr: {obs['wind_kmh']:.1f} km/s" if obs.get("wind_kmh") is not None else ""
+                obs_html = f"<br><b>Canlı MGM ({obs['rasat_time']}):</b> {obs['temp']:.1f}°C{hum_txt}{wind_txt}"
             else:
                 obs_html = "<br><i>Canlı XML gözlemi bekleniyor</i>"
             folium.CircleMarker(
