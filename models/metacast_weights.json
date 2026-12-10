@@ -1,43 +1,49 @@
 {
   "weights": [
-    0.518813,
-    -0.2724,
-    -0.339784,
-    0.075964,
-    2.666355,
-    -0.000316
+    0.335728,
+    -0.02637,
+    0.173647,
+    -0.014867,
+    0.976593,
+    -0.00038,
+    2.270219,
+    -0.689241
   ],
-  "bias": -2.469127,
+  "bias": -1.526486,
   "mean": [
-    6.123666,
-    0.000116,
-    0.437553,
-    2.886452,
+    6.123873,
+    6.8e-05,
+    0.437507,
+    2.886509,
     0.0,
-    0.0
+    0.0,
+    0.0,
+    12.061087
   ],
   "std": [
-    3.817976,
-    1.100959,
-    0.399593,
-    1.02071,
+    3.818046,
+    1.100995,
+    0.399587,
+    1.02069,
     1.0,
-    1.0
+    1.0,
+    1.0,
+    8.101399
   ],
-  "optimal_threshold": 0.44,
-  "last_calibrated_timestamp": "2026-12-10 22:37",
-  "total_logs_trained": 52792,
+  "optimal_threshold": 0.45,
+  "last_calibrated_timestamp": "2026-12-10 23:04",
+  "total_logs_trained": 52787,
   "live_station_records": 716,
   "validation_metrics": {
-    "tn": 8576,
-    "fp": 120,
-    "fn": 46,
-    "tp": 42,
-    "brier": 0.0202,
-    "pod": 47.7,
-    "far": 74.1,
-    "csi": 0.202,
-    "threshold": 0.44
+    "tn": 8012,
+    "fp": 157,
+    "fn": 212,
+    "tp": 403,
+    "brier": 0.0667,
+    "pod": 65.5,
+    "far": 28.0,
+    "csi": 0.522,
+    "threshold": 0.45
   },
-  "season_profile": "Winter-Weighted Malatya Basin v4 (Lead-Time Calibrated)"
+  "season_profile": "Winter-Weighted Malatya Basin v5 (Basin-Wide Calibrated)"
 }
