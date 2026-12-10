@@ -50,6 +50,141 @@ MALATYA_DISTRICTS = {
 }
 
 
+def _parse_mgm_float(fields: dict, candidate_keys: tuple):
+    """MGM XML alanlarından sayısal değeri okur; -99/-9999 eksik sensör kodlarını eler."""
+    if not isinstance(fields, dict):
+        return None
+    for k in candidate_keys:
+        if k in fields and fields[k] is not None:
+            raw_val = str(fields[k]).strip().replace(",", ".")
+            if not raw_val or raw_val in ("-", "None", "null", "NA"):
+                continue
+            try:
+                val = float(raw_val)
+                if math.isfinite(val) and -90.0 < val < 900.0:
+                    return val
+            except ValueError:
+                continue
+    return None
+
+
+@st.cache_data(ttl=120)
+def load_mgm_stations_and_observations():
+    """
+    data/mgm_malatya_stations.json (koordinat denetimi) ile
+    data/metacast_logs.db -> mgm_raw_observations (24 istasyon canlı XML akışı)
+    verilerini birleştirir. Doğrulanmamış istasyonlar için sahte koordinat üretmez.
+    """
+    import json
+
+    verified_stations = {}
+    station_meta_by_feed = {}
+    station_meta_by_name = {}
+
+    stations_json_path = os.path.join("data", "mgm_malatya_stations.json")
+    if os.path.exists(stations_json_path):
+        try:
+            with open(stations_json_path, "r", encoding="utf-8") as f:
+                sdata = json.load(f)
+            for st_item in sdata.get("stations", []):
+                feed_id = str(st_item.get("feed_staind") or "").strip()
+                st_name = str(st_item.get("station_name") or "").strip()
+                if feed_id:
+                    station_meta_by_feed[feed_id] = st_item
+                if st_name:
+                    station_meta_by_name[st_name.upper()] = st_item
+
+                lat = st_item.get("latitude")
+                lon = st_item.get("longitude")
+                if lat is not None and lon is not None:
+                    elev_val = st_item.get("elevation_m")
+                    district_name = st_item.get("district") or "Malatya"
+                    st_num = st_item.get("station_number") or feed_id
+                    icao_code = st_item.get("icao")
+                    code_badge = f"{icao_code} / {st_num}" if icao_code else f"MGM {st_num}"
+                    label = f"📡 MGM İstasyonu • {st_name} ({district_name})"
+                    verified_stations[label] = {
+                        "lat": float(lat),
+                        "lon": float(lon),
+                        "elev": int(round(float(elev_val))) if elev_val is not None else None,
+                        "tag": f"mgm_{st_num}",
+                        "profile": f"{code_badge} • {st_item.get('coordinate_status', 'Doğrulanmış Konum')}",
+                        "district": district_name,
+                        "station_name": st_name,
+                        "station_number": str(st_num),
+                        "feed_staind": feed_id,
+                        "coordinate_status": st_item.get("coordinate_status", "verified"),
+                        "live_obs": None,
+                    }
+        except Exception:
+            pass
+
+    all_live_rows = []
+    db_path = os.path.join("data", "metacast_logs.db")
+    if os.path.exists(db_path):
+        try:
+            uri = f"file:{os.path.abspath(db_path)}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=5)
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT m.station_key, m.feed_staind, m.district_raw, m.station_name_raw,
+                       m.rasat_t_raw, m.captured_at_utc, m.raw_fields_json
+                FROM mgm_raw_observations m
+                INNER JOIN (
+                    SELECT station_key, MAX(id) AS max_id
+                    FROM mgm_raw_observations
+                    GROUP BY station_key
+                ) latest ON m.id = latest.max_id
+                ORDER BY m.district_raw ASC, m.station_name_raw ASC
+            """)
+            rows = cur.fetchall()
+            conn.close()
+
+            for r in rows:
+                st_key, feed_id, dist_raw, name_raw, rasat_t, cap_utc, raw_json_str = r
+                try:
+                    fields = json.loads(raw_json_str) if raw_json_str else {}
+                except Exception:
+                    fields = {}
+
+                obs_summary = {
+                    "station_key": st_key,
+                    "feed_staind": str(feed_id or "").strip(),
+                    "district": str(dist_raw or "").strip(),
+                    "station_name": str(name_raw or "").strip(),
+                    "rasat_time": str(rasat_t or cap_utc or "").strip(),
+                    "temp": _parse_mgm_float(fields, ("sicaklik", "Sicaklik", "temp")),
+                    "humidity": _parse_mgm_float(fields, ("nem", "Nem", "humidity")),
+                    "wind_kmh": _parse_mgm_float(fields, ("ruzgarHiz", "RuzgarHiz", "wind_speed")),
+                    "precip_now": _parse_mgm_float(fields, ("yagis00Now", "yagis1Saat", "yagis24Saat")),
+                    "coordinate_status": "unverified",
+                    "lat": None,
+                    "lon": None,
+                    "elev": None,
+                }
+
+                meta = station_meta_by_feed.get(obs_summary["feed_staind"]) or station_meta_by_name.get(obs_summary["station_name"].upper())
+                if meta and meta.get("latitude") is not None and meta.get("longitude") is not None:
+                    obs_summary["coordinate_status"] = meta.get("coordinate_status", "verified")
+                    obs_summary["lat"] = float(meta["latitude"])
+                    obs_summary["lon"] = float(meta["longitude"])
+                    obs_summary["elev"] = meta.get("elevation_m")
+
+                all_live_rows.append(obs_summary)
+
+                for v_label, v_info in verified_stations.items():
+                    if (
+                        (obs_summary["feed_staind"] and v_info["feed_staind"] == obs_summary["feed_staind"])
+                        or (obs_summary["station_name"].upper() == v_info["station_name"].upper())
+                    ):
+                        v_info["live_obs"] = obs_summary
+        except Exception:
+            pass
+
+    return verified_stations, all_live_rows
+}
+
+
 @st.cache_data(ttl=3600)
 def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = True):
     """
@@ -2288,6 +2423,33 @@ if mode == "AI Rota Asistanı":
         overlay=False,
         control=True,
     ).add_to(m)
+
+    verified_mgm_map, _ = load_mgm_stations_and_observations()
+    if verified_mgm_map:
+        mgm_layer = folium.FeatureGroup(name="📡 MGM İstasyonları (Doğrulanmış)", show=True)
+        for st_label, st_meta in verified_mgm_map.items():
+            st_elev_txt = f"{st_meta['elev']} m" if st_meta.get("elev") is not None else "Saha rakımı doğrulanmadı"
+            obs = st_meta.get("live_obs")
+            if obs and obs.get("temp") is not None:
+                obs_html = (
+                    f"<br><b>Canlı MGM ({obs['rasat_time']}):</b> {obs['temp']:.1f}°C"
+                    f"{f' | Nem: %{obs[\"humidity\"]:.0f}' if obs.get('humidity') is not None else ''}"
+                    f"{f' | Rüzgâr: {obs[\"wind_kmh\"]:.1f} km/s' if obs.get('wind_kmh') is not None else ''}"
+                )
+            else:
+                obs_html = "<br><i>Canlı XML gözlemi bekleniyor</i>"
+            folium.CircleMarker(
+                location=[st_meta["lat"], st_meta["lon"]],
+                radius=6,
+                color="#38bdf8",
+                fill=True,
+                fill_color="#0284c7",
+                fill_opacity=0.9,
+                tooltip=f"{st_meta['station_name']} ({st_meta['district']})",
+                popup=f"<b>{st_meta['station_name']}</b> ({st_meta['district']})<br>Rakım: {st_elev_txt}{obs_html}",
+            ).add_to(mgm_layer)
+        mgm_layer.add_to(m)
+
     folium.LayerControl(position="topright").add_to(m)
     folium.PolyLine(route_res["route_coords"], color="#38bdf8", weight=5, opacity=0.75, tooltip="Karayolu Güzergâhı").add_to(m)
 
@@ -2422,7 +2584,11 @@ if mode == "AI Rota Asistanı":
             )
 
 else:
-    if "selected_district" not in st.session_state:
+    verified_mgm_stations, all_live_mgm_rows = load_mgm_stations_and_observations()
+    combined_locations = {**MALATYA_DISTRICTS, **verified_mgm_stations}
+    location_keys = list(combined_locations.keys())
+
+    if "selected_district" not in st.session_state or st.session_state.selected_district not in combined_locations:
         st.session_state.selected_district = "Malatya Merkez (Battalgazi / Yeşilyurt)"
     if "gps_mode" not in st.session_state:
         st.session_state.gps_mode = False
@@ -2432,10 +2598,10 @@ else:
     search_col1, search_col_gps, search_col2 = st.columns([2.1, 0.9, 1.5])
     with search_col1:
         picked_district = st.selectbox(
-            "🔍 İlçe Ara ve Seç (veya sağdan anlık GPS konumunuzu kullanın):",
-            options=list(MALATYA_DISTRICTS.keys()),
-            index=list(MALATYA_DISTRICTS.keys()).index(st.session_state.selected_district),
-            placeholder="İlçe adı yazın...",
+            "🔍 İlçe veya Doğrulanmış MGM İstasyonu Seçin:",
+            options=location_keys,
+            index=location_keys.index(st.session_state.selected_district),
+            placeholder="İlçe veya istasyon adı yazın...",
         )
         if picked_district != st.session_state.selected_district:
             st.session_state.selected_district = picked_district
@@ -2460,6 +2626,7 @@ else:
             st.session_state.gps_mode = False
             st.warning("Tarayıcı konum izni reddedildi; ilçe listesinden seçim yapabilirsiniz.")
     
+    matched_mgm_obs = None
     if st.session_state.gps_mode and st.session_state.gps_coords is not None:
         dist_lat, dist_lon = st.session_state.gps_coords
         topo = analyze_micro_topography(dist_lat, dist_lon)
@@ -2468,7 +2635,7 @@ else:
         dist_profile = f"{topo['place_title']} • {topo['terrain_label']}" if topo["place_title"] != "GPS Konumu" else topo["terrain_label"]
         active_location_name = topo["place_title"]
     else:
-        dist_info = MALATYA_DISTRICTS[st.session_state.selected_district]
+        dist_info = combined_locations[st.session_state.selected_district]
         dist_lat, dist_lon, dist_elev, dist_tag, dist_profile = (
             dist_info["lat"],
             dist_info["lon"],
@@ -2478,17 +2645,44 @@ else:
         )
         topo = analyze_micro_topography(dist_lat, dist_lon)
         active_location_name = st.session_state.selected_district
+        matched_mgm_obs = dist_info.get("live_obs")
+        if matched_mgm_obs is None and all_live_mgm_rows:
+            target_dist = dist_info.get("district") or st.session_state.selected_district.split("(")[0].replace("Malatya Merkez", "Battalgazi").strip()
+            for r_obs in all_live_mgm_rows:
+                if r_obs["district"].lower() == target_dist.lower() and r_obs.get("temp") is not None:
+                    matched_mgm_obs = r_obs
+                    break
+
+    mgm_badge_html = ""
+    if matched_mgm_obs and matched_mgm_obs.get("temp") is not None:
+        hum_part = f" • Nem %{matched_mgm_obs['humidity']:.0f}" if matched_mgm_obs.get("humidity") is not None else ""
+        mgm_badge_html = f"<br><span style='color: #38bdf8;'>📡 MGM ({matched_mgm_obs['station_name']}): <strong>{matched_mgm_obs['temp']:.1f}°C</strong>{hum_part}</span>"
     
     with search_col2:
         st.markdown(
             f"""
             <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px; padding: 8px 12px; margin-top: 22px; font-size: 0.80rem; color: #e2e8f0;">
-                ⛰️ <strong>Rakım:</strong> {f"{dist_elev} m" if dist_elev is not None else "Alınamadı"} • 🧭 {dist_lat:.3f}°K, {dist_lon:.3f}°D<br>
-                <span style="color: #90caf9;">{dist_profile}</span>
+                ⛰️ <strong>Rakım:</strong> {f"{dist_elev} m" if dist_elev is not None else "Saha rakımı doğrulanmadı"} • 🧭 {dist_lat:.3f}°K, {dist_lon:.3f}°D<br>
+                <span style="color: #90caf9;">{dist_profile}</span>{mgm_badge_html}
             </div>
             """,
             unsafe_allow_html=True,
         )
+
+    if all_live_mgm_rows:
+        with st.expander(f"📡 Malatya Canlı MGM İstasyon Ağı ({len(all_live_mgm_rows)} İstasyon • SQLite Arşivi)", expanded=False):
+            mgm_table_rows = []
+            for item in all_live_mgm_rows:
+                mgm_table_rows.append({
+                    "İlçe": item["district"] or "-",
+                    "İstasyon": item["station_name"] or item["station_key"],
+                    "Sıcaklık (°C)": f"{item['temp']:.1f}" if item.get("temp") is not None else "Veri yok",
+                    "Nem (%)": f"{item['humidity']:.0f}" if item.get("humidity") is not None else "Veri yok",
+                    "Rüzgâr (km/s)": f"{item['wind_kmh']:.1f}" if item.get("wind_kmh") is not None else "Veri yok",
+                    "Rasat Zamanı": item["rasat_time"] or "-",
+                    "Konum Durumu": "Doğrulanmış" if item["coordinate_status"] != "unverified" else "Saha koordinatı bekleniyor",
+                })
+            st.dataframe(pd.DataFrame(mgm_table_rows), use_container_width=True, hide_index=True)
     
         with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
             df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
