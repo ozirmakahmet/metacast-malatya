@@ -3706,18 +3706,18 @@ else:
             prev_pred_w,
             metar_live=live_metar_now,
         )
-        ptopo_now = analyze_micro_topography(float(dist_lat), float(dist_lon))
-        closed_hour_prefix = f"{closed_dt.strftime('%Y-%m-%d')} {closed_hour_label[:2]}"
-        hour_lock_key = f"{closed_hour_prefix}_{dist_tag}_{ptopo_now['place_title']}"
+            ptopo_now = analyze_micro_topography(float(dist_lat), float(dist_lon))
+    closed_hour_prefix = f"{closed_dt.strftime('%Y-%m-%d')} {closed_hour_label[:2]}"
+    hour_lock_key = f"{closed_hour_prefix}_{dist_tag}_{ptopo_now['place_title']}"
 
-            is_new_hour_event = st.session_state.get("last_logged_hour_key") != hour_lock_key
-        if (
-            is_new_hour_event
-            and diag.get("status") != "unknown"
-            and ptopo_now.get("elev") is not None
-            and diag.get("obs_wdir") is not None
-            and diag.get("obs_rh") is not None
-        ):
+        is_new_hour_event = st.session_state.get("last_logged_hour_key") != hour_lock_key
+    if (
+        is_new_hour_event
+        and diag.get("status") != "unknown"
+        and ptopo_now.get("elev") is not None
+        and diag.get("obs_wdir") is not None
+        and diag.get("obs_rh") is not None
+    ):
             mem_stats = save_and_query_learning_memory(
                 place_name=ptopo_now["place_title"],
                 elev=float(ptopo_now["elev"]),
