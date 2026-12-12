@@ -47,7 +47,7 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
     ]
 
     url = "https://archive-api.open-meteo.com/v1/archive"
-        params = {
+    params = {
         "latitude": location.lat,
         "longitude": location.lon,
         "start_date": start_date,
@@ -345,7 +345,7 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
     print(f"[DEBUG {location.key}] hist_lookup aralığı: {hist_lookup.index.min()} -> {hist_lookup.index.max()}")
     X_live, y_live, w_live = [], [], []
 
-        skip_not_in_hist = 0
+    skip_not_in_hist = 0
     skip_future_oob = 0
     for hk, cur_obs in obs_by_hour.items():
         if hk not in hist_lookup.index:
@@ -406,7 +406,7 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
                 future_hazard = True
                 break
 
-                X_live.append([w_spd, p_diff, m_blk, g_fac, is_snow, is_hail, frost_idx, dew_dep])
+        X_live.append([w_spd, p_diff, m_blk, g_fac, is_snow, is_hail, frost_idx, dew_dep])
         y_live.append(1.0 if future_hazard else 0.0)
         # Ham/kalibre edilmemiş MGM sensör verisi -> METAR'dan daha düşük güven ağırlığı
         w_live.append(4.0)
