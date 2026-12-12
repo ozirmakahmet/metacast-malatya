@@ -1273,19 +1273,27 @@ def init_logger_db():
             active_hazards TEXT
         )
     """)
+    existing_cols = [c[1] for c in cursor.execute("PRAGMA table_info(validation_logs)").fetchall()]
+    for new_col in ("mc_prob", "mc_temp", "mc_gust", "ecmwf_temp", "gfs_temp", "icon_temp", "ecmwf_gust", "gfs_gust", "icon_gust"):
+        if new_col not in existing_cols:
+            cursor.execute(f"ALTER TABLE validation_logs ADD COLUMN {new_col} REAL")
     conn.commit()
     conn.close()
 
-
-def log_validation_entry(mode, m_gust, o_gust, d_wind, m_temp, o_temp, d_temp, rel_score, hazards_str):
+def log_validation_entry(
+    mode, m_gust, o_gust, d_wind, m_temp, o_temp, d_temp, rel_score, hazards_str,
+    mc_prob=None, ecmwf_temp=None, gfs_temp=None, icon_temp=None,
+    ecmwf_gust=None, gfs_gust=None, icon_gust=None,
+):
     try:
         conn = sqlite3.connect("data/metacast_logs.db")
         cursor = conn.cursor()
         cursor.execute(
             """
             INSERT INTO validation_logs 
-            (timestamp, mode, model_gust, obs_gust, delta_wind, model_temp, obs_temp, delta_temp, reliability_score, active_hazards)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (timestamp, mode, model_gust, obs_gust, delta_wind, model_temp, obs_temp, delta_temp, reliability_score, active_hazards,
+             mc_prob, mc_temp, mc_gust, ecmwf_temp, gfs_temp, icon_temp, ecmwf_gust, gfs_gust, icon_gust)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M:%S"),
@@ -1298,6 +1306,15 @@ def log_validation_entry(mode, m_gust, o_gust, d_wind, m_temp, o_temp, d_temp, r
                 round(d_temp, 1) if d_temp is not None else None,
                 round(rel_score, 1),
                 hazards_str,
+                round(mc_prob, 1) if mc_prob is not None else None,
+                round(m_temp, 1),
+                round(m_gust, 1),
+                round(ecmwf_temp, 1) if ecmwf_temp is not None else None,
+                round(gfs_temp, 1) if gfs_temp is not None else None,
+                round(icon_temp, 1) if icon_temp is not None else None,
+                round(ecmwf_gust, 1) if ecmwf_gust is not None else None,
+                round(gfs_gust, 1) if gfs_gust is not None else None,
+                round(icon_gust, 1) if icon_gust is not None else None,
             ),
         )
         conn.commit()
@@ -3693,7 +3710,7 @@ else:
         closed_hour_prefix = f"{closed_dt.strftime('%Y-%m-%d')} {closed_hour_label[:2]}"
         hour_lock_key = f"{closed_hour_prefix}_{dist_tag}_{ptopo_now['place_title']}"
 
-        is_new_hour_event = st.session_state.get("last_logged_hour_key") != hour_lock_key
+                is_new_hour_event = st.session_state.get("last_logged_hour_key") != hour_lock_key
         if (
             is_new_hour_event
             and diag.get("status") != "unknown"
@@ -3716,6 +3733,33 @@ else:
                 explanation=" | ".join(diag.get("reasons", [])),
                 closed_hour_tag=closed_hour_prefix,
             )
+
+            if st.session_state.current_date == today_date and closed_idx < len(probabilities):
+                obs_gust_log = (
+                    float(live_metar_now["gust_kmh"]) if live_metar_now.get("gust_kmh") is not None
+                    else (float(live_metar_now["speed_kmh"]) if live_metar_now.get("speed_kmh") is not None else None)
+                )
+                obs_temp_log = float(live_metar_now["temp_c"]) if live_metar_now.get("temp_c") is not None else None
+
+                log_validation_entry(
+                    mode="Canlı Operasyonel",
+                    m_gust=float(gust_mean.iloc[closed_idx]),
+                    o_gust=obs_gust_log,
+                    d_wind=(float(gust_mean.iloc[closed_idx]) - obs_gust_log) if obs_gust_log is not None else None,
+                    m_temp=float(base_temp_day.iloc[closed_idx]),
+                    o_temp=obs_temp_log,
+                    d_temp=(float(base_temp_day.iloc[closed_idx]) - obs_temp_log) if obs_temp_log is not None else None,
+                    rel_score=float(probabilities[closed_idx]),
+                    hazards_str=" | ".join(diag.get("reasons", [])) or "METAR'da belirtilen tehlike kodu yok",
+                    mc_prob=float(probabilities[closed_idx]),
+                    ecmwf_temp=float(t_ec.iloc[closed_idx]) if closed_idx < len(t_ec) else None,
+                    gfs_temp=float(t_gfs.iloc[closed_idx]) if closed_idx < len(t_gfs) else None,
+                    icon_temp=float(t_icon.iloc[closed_idx]) if closed_idx < len(t_icon) else None,
+                    ecmwf_gust=float(ecmwf.iloc[closed_idx]) if closed_idx < len(ecmwf) else None,
+                    gfs_gust=float(gfs.iloc[closed_idx]) if closed_idx < len(gfs) else None,
+                    icon_gust=float(icon_gusts.iloc[closed_idx]) if closed_idx < len(icon_gusts) else None,
+                )
+
             st.session_state["last_logged_hour_key"] = hour_lock_key
             st.session_state["last_logged_mem_stats"] = mem_stats
             st.session_state["watchdog_latest_diag"] = diag
