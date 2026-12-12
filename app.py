@@ -3696,7 +3696,7 @@ else:
         prev_pred_p = float(base_precip_day.iloc[closed_idx]) if len(base_precip_day) > closed_idx else 0.0
         prev_pred_w = float(gust_mean.iloc[closed_idx]) if len(gust_mean) > closed_idx else float(mod_gust_now)
 
-                live_metar_now = fetch_live_metar()
+        live_metar_now = fetch_live_metar()
         diag = diagnose_forecast_error_malatya(
             float(dist_lat),
             float(dist_lon),
