@@ -3670,7 +3670,7 @@ else:
 
         return temp_out, precip_out, api_t_out, api_p_out, notes
 
-        @st.fragment(run_every=60)
+    @st.fragment(run_every=60)
     def render_realtime_watchdog():
         now_tr = datetime.now(TR_TZ)
 
