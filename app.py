@@ -3670,9 +3670,21 @@ else:
 
         return temp_out, precip_out, api_t_out, api_p_out, notes
 
-    @st.fragment(run_every=60)
+        @st.fragment(run_every=60)
     def render_realtime_watchdog():
         now_tr = datetime.now(TR_TZ)
+
+        if st.session_state.current_date != today_date:
+            st.markdown(
+                """
+                <div class="alert-strip" style="border-left: 4px solid #64748b;">
+                    ℹ️ <strong>Canlı Doğrulama Devre Dışı:</strong> Saatlik gözlem karşılaştırması yalnızca <strong>bugünün</strong> verisi görüntülenirken çalışır. Başka bir günü incelediğiniz için bu panel pasif.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            return
+
         scan_stamp = now_tr.strftime("%H:%M:%S")
         closed_dt = now_tr - timedelta(hours=1)
         next_dt = now_tr + timedelta(hours=1)
