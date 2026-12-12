@@ -290,6 +290,7 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
     """Erhaç dışındaki konumlar için: mgm_raw_observations tablosundan, YALNIZCA bu
     konumun kendi feed_staind'ine ait gerçek ölçümlerle eğitim örnekleri üretir."""
     if not location.mgm_feed_staind or not os.path.exists(DB_PATH):
+        print(f"[DEBUG {location.key}] feed_staind yok veya DB bulunamadı.")
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
 
     try:
@@ -300,12 +301,14 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
             params=(location.mgm_feed_staind,),
         )
         conn.close()
-    except Exception:
+    except Exception as e:
+        print(f"[DEBUG {location.key}] SQL hatası: {e}")
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+
+    print(f"[DEBUG {location.key}] feed_staind={location.mgm_feed_staind} -> {len(df_mgm)} ham satır bulundu.")
 
     if df_mgm.empty:
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
-
     df_mgm["hour_key"] = (
         pd.to_datetime(df_mgm["captured_at_utc"], utc=True, errors="coerce")
         .dt.tz_convert(TR_TZ)
@@ -330,17 +333,27 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
         if prev is None or t_val < prev["obs_temp"]:
             obs_by_hour[hk] = {"obs_temp": t_val, "obs_wind": w_val}
 
+        print(f"[DEBUG {location.key}] obs_by_hour sözlüğünde {len(obs_by_hour)} farklı saat var.")
+    if obs_by_hour:
+        sample_keys = list(obs_by_hour.keys())[:3]
+        print(f"[DEBUG {location.key}] örnek saatler: {sample_keys}")
+
     if not obs_by_hour:
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
 
     hist_lookup = df_hist.set_index("time")
+    print(f"[DEBUG {location.key}] hist_lookup aralığı: {hist_lookup.index.min()} -> {hist_lookup.index.max()}")
     X_live, y_live, w_live = [], [], []
 
+        skip_not_in_hist = 0
+    skip_future_oob = 0
     for hk, cur_obs in obs_by_hour.items():
         if hk not in hist_lookup.index:
+            skip_not_in_hist += 1
             continue
         future_keys = [hk + timedelta(hours=k) for k in range(1, lead_hours + 1)]
         if max(future_keys) > hist_lookup.index.max():
+            skip_future_oob += 1
             continue
 
         h_row = hist_lookup.loc[hk]
@@ -393,10 +406,12 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
                 future_hazard = True
                 break
 
-        X_live.append([w_spd, p_diff, m_blk, g_fac, is_snow, is_hail, frost_idx, dew_dep])
+                X_live.append([w_spd, p_diff, m_blk, g_fac, is_snow, is_hail, frost_idx, dew_dep])
         y_live.append(1.0 if future_hazard else 0.0)
         # Ham/kalibre edilmemiş MGM sensör verisi -> METAR'dan daha düşük güven ağırlığı
         w_live.append(4.0)
+
+    print(f"[DEBUG {location.key}] atlanan: hist'te yok={skip_not_in_hist}, gelecek aralık dışı={skip_future_oob}, kullanılan={len(X_live)}")
 
     if not X_live:
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
