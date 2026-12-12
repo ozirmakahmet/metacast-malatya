@@ -47,7 +47,7 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
     ]
 
     url = "https://archive-api.open-meteo.com/v1/archive"
-    params = {
+        params = {
         "latitude": location.lat,
         "longitude": location.lon,
         "start_date": start_date,
@@ -56,7 +56,7 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
         "timezone": "Europe/Istanbul",
     }
 
-        print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
+    print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
     resp = requests.get(url, params=params, timeout=90)
     resp.raise_for_status()
     df_arch = pd.DataFrame(resp.json().get("hourly", {}))
@@ -74,7 +74,7 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
                 "forecast_days": 1,
                 "timezone": "Europe/Istanbul",
             },
-                        timeout=30,
+            timeout=30,
         )
         if bridge_resp.status_code == 200:
             df_bridge = pd.DataFrame(bridge_resp.json().get("hourly", {}))
