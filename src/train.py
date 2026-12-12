@@ -56,8 +56,8 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
         "timezone": "Europe/Istanbul",
     }
 
-    print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
-    resp = requests.get(url, params=params, timeout=30)
+        print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
+    resp = requests.get(url, params=params, timeout=90)
     resp.raise_for_status()
     df_arch = pd.DataFrame(resp.json().get("hourly", {}))
     df_arch["time"] = pd.to_datetime(df_arch["time"])
@@ -74,7 +74,7 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
                 "forecast_days": 1,
                 "timezone": "Europe/Istanbul",
             },
-            timeout=15,
+                        timeout=30,
         )
         if bridge_resp.status_code == 200:
             df_bridge = pd.DataFrame(bridge_resp.json().get("hourly", {}))
@@ -570,6 +570,7 @@ def retrain_location(location: LocationConfig, lead_hours=3):
 
 def retrain_from_logs(min_new_records=50):
     """Her aktif konumu KENDİ koordinatı ve KENDİ gerçek gözlem kaynağıyla ayrı ayrı eğitir."""
+    import time
     summaries = []
     for key in all_active_location_keys():
         location = ACTIVE_LOCATIONS[key]
@@ -577,6 +578,7 @@ def retrain_from_logs(min_new_records=50):
             summaries.append(retrain_location(location))
         except Exception as error:
             summaries.append(f"{location.display_name}: HATA - {error}")
+        time.sleep(3)
     return True, " | ".join(summaries)
 
 
