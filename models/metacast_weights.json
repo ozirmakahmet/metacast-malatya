@@ -1,49 +1,52 @@
 {
+  "location_key": "erhac",
+  "location_display_name": "Erhaç Havalimanı (LTAT)",
+  "ground_truth_source": "metar",
   "weights": [
-    0.335728,
-    -0.02637,
-    0.173647,
-    -0.014867,
-    0.976593,
-    -0.00038,
-    2.270219,
-    -0.689241
+    0.331645,
+    -0.04388,
+    0.082675,
+    -0.122759,
+    0.840535,
+    0.000298,
+    2.223882,
+    -0.781475
   ],
-  "bias": -1.526486,
+  "bias": -1.449439,
   "mean": [
-    6.123873,
-    6.8e-05,
-    0.437507,
-    2.886509,
+    6.913783,
+    0.00014,
+    0.295648,
+    2.776205,
     0.0,
     0.0,
     0.0,
-    12.061087
+    11.91657
   ],
   "std": [
-    3.818046,
-    1.100995,
-    0.399587,
-    1.02069,
+    4.284377,
+    1.133286,
+    0.300348,
+    1.004925,
     1.0,
     1.0,
     1.0,
-    8.101399
+    8.023073
   ],
-  "optimal_threshold": 0.45,
-  "last_calibrated_timestamp": "2026-12-10 23:04",
-  "total_logs_trained": 52787,
-  "live_station_records": 716,
+  "optimal_threshold": 0.47,
+  "last_calibrated_timestamp": "2026-12-13 00:31",
+  "total_logs_trained": 52841,
+  "live_station_records": 721,
   "validation_metrics": {
-    "tn": 8012,
-    "fp": 157,
-    "fn": 212,
-    "tp": 403,
-    "brier": 0.0667,
-    "pod": 65.5,
-    "far": 28.0,
+    "tn": 7836,
+    "fp": 165,
+    "fn": 288,
+    "tp": 495,
+    "brier": 0.0781,
+    "pod": 63.2,
+    "far": 25.0,
     "csi": 0.522,
-    "threshold": 0.45
+    "threshold": 0.47
   },
-  "season_profile": "Winter-Weighted Malatya Basin v5 (Basin-Wide Calibrated)"
+  "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
 }
