@@ -2683,6 +2683,9 @@ if mode == "What-If Laboratuvarı":
     sim_dew_dep = 2.0 if sim_cloud <= 35 else 6.0
     sim_X = np.array([sim_speed, sim_pres_diff, sim_blockage, sim_gust_factor, sim_is_snow, sim_hail_pot, sim_frost_idx, sim_dew_dep][:len(weights)])
 
+    sim_X_norm = (sim_X - mean[:len(sim_X)]) / std[:len(sim_X)]
+    sim_prob = float(sigmoid(np.dot(sim_X_norm, weights[:len(sim_X)]) + bias) * 100.0)
+
     is_blocked = sim_blockage >= 0.70 and sim_pres_diff > -3.0
     frost_intensity = float(sigmoid((1.8 - sim_temp) * 1.4 + (35.0 - sim_cloud) * 0.05) * 100.0) if (sim_temp <= 1.5 and sim_cloud <= 35) else 0.0
     convective_intensity = float(sigmoid((sim_cape - 800.0) / 350.0 + (sim_gust - 35.0) / 15.0) * 100.0) if (sim_hail_pot and sim_gust >= 40) else 0.0
