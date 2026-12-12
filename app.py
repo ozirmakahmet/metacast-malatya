@@ -3710,7 +3710,7 @@ else:
         closed_hour_prefix = f"{closed_dt.strftime('%Y-%m-%d')} {closed_hour_label[:2]}"
         hour_lock_key = f"{closed_hour_prefix}_{dist_tag}_{ptopo_now['place_title']}"
 
-                is_new_hour_event = st.session_state.get("last_logged_hour_key") != hour_lock_key
+            is_new_hour_event = st.session_state.get("last_logged_hour_key") != hour_lock_key
         if (
             is_new_hour_event
             and diag.get("status") != "unknown"
