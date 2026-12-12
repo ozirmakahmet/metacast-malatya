@@ -2009,7 +2009,7 @@ if mode == "Model Kıyaslama Arenası":
         if o_t_all is None and o_g_all is None and o_pr_all is None and o_p_all is None:
             continue
 
-                w_dir_all = _clean_mval(r_all.get("wind_direction_10m_ecmwf_ifs")) or _clean_mval(r_all.get("wind_direction_10m_gfs_seamless")) or 0.0
+        w_dir_all = _clean_mval(r_all.get("wind_direction_10m_ecmwf_ifs")) or _clean_mval(r_all.get("wind_direction_10m_gfs_seamless")) or 0.0
         c_cov_all = _clean_mval(r_all.get("cloud_cover_ecmwf_ifs")) or _clean_mval(r_all.get("cloud_cover_gfs_seamless")) or 50.0
         if is_merkez_arena and (o_t_all is not None or o_g_all is not None):
             o_t_all, o_g_all, _ = transfer_erhac_to_merkez(o_t_all, o_g_all, 0.0, w_dir_all, c_cov_all, dt_all.hour)
