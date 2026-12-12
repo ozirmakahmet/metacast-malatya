@@ -2009,14 +2009,14 @@ if mode == "Model Kıyaslama Arenası":
         if o_t_all is None and o_g_all is None and o_pr_all is None and o_p_all is None:
             continue
 
-        w_dir_all = _clean_mval(r_all.get("wind_direction_10m_ecmwf_ifs025")) or _clean_mval(r_all.get("wind_direction_10m_gfs_seamless")) or 0.0
-        c_cov_all = _clean_mval(r_all.get("cloud_cover_ecmwf_ifs025")) or _clean_mval(r_all.get("cloud_cover_gfs_seamless")) or 50.0
+                w_dir_all = _clean_mval(r_all.get("wind_direction_10m_ecmwf_ifs")) or _clean_mval(r_all.get("wind_direction_10m_gfs_seamless")) or 0.0
+        c_cov_all = _clean_mval(r_all.get("cloud_cover_ecmwf_ifs")) or _clean_mval(r_all.get("cloud_cover_gfs_seamless")) or 50.0
         if is_merkez_arena and (o_t_all is not None or o_g_all is not None):
             o_t_all, o_g_all, _ = transfer_erhac_to_merkez(o_t_all, o_g_all, 0.0, w_dir_all, c_cov_all, dt_all.hour)
 
         errs_h = {"MetaCast": [], "ECMWF": [], "GFS": [], "ICON": []}
         if o_t_all is not None:
-            et = _clean_mval(r_all.get("temperature_2m_ecmwf_ifs025"))
+            et = _clean_mval(r_all.get("temperature_2m_ecmwf_ifs"))
             gt = _clean_mval(r_all.get("temperature_2m_gfs_seamless"))
             it = _clean_mval(r_all.get("temperature_2m_icon_seamless"))
             valid_t = [v for v in (et, gt, it) if v is not None]
@@ -2025,7 +2025,7 @@ if mode == "Model Kıyaslama Arenası":
                 if pv is not None:
                     errs_h[m].append(abs(pv - o_t_all) / 2.0)
         if o_g_all is not None:
-            eg = _clean_mval(r_all.get("wind_gusts_10m_ecmwf_ifs025"))
+            eg = _clean_mval(r_all.get("wind_gusts_10m_ecmwf_ifs"))
             gg = _clean_mval(r_all.get("wind_gusts_10m_gfs_seamless"))
             ig = _clean_mval(r_all.get("wind_gusts_10m_icon_seamless"))
             valid_g = [v for v in (eg, gg, ig) if v is not None]
@@ -2034,7 +2034,7 @@ if mode == "Model Kıyaslama Arenası":
                 if pv is not None:
                     errs_h[m].append(abs(pv - o_g_all) / 10.0)
         if o_pr_all is not None:
-            epr = _clean_mval(r_all.get("precipitation_ecmwf_ifs025"))
+            epr = _clean_mval(r_all.get("precipitation_ecmwf_ifs"))
             gpr = _clean_mval(r_all.get("precipitation_gfs_seamless"))
             ipr = _clean_mval(r_all.get("precipitation_icon_seamless"))
             valid_pr = [v for v in (epr, gpr, ipr) if v is not None]
@@ -2043,7 +2043,7 @@ if mode == "Model Kıyaslama Arenası":
                 if pv is not None:
                     errs_h[m].append(abs(pv - o_pr_all) / 1.5)
         if o_p_all is not None:
-            ep = _clean_mval(r_all.get("surface_pressure_ecmwf_ifs025"))
+            ep = _clean_mval(r_all.get("surface_pressure_ecmwf_ifs"))
             gp = _clean_mval(r_all.get("surface_pressure_gfs_seamless"))
             ip = _clean_mval(r_all.get("surface_pressure_icon_seamless"))
             valid_p = [v for v in (ep, gp, ip) if v is not None]
