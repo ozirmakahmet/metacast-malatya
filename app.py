@@ -188,11 +188,17 @@ def load_mgm_stations_and_observations():
 @st.cache_data(ttl=3600)
 def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = True):
     """
-    Konumun rakımını Open-Meteo Elevation API üzerinden alır.
+    Konumun rakımını Open-Meteo Elevation API üzerinden alır ve çevresindeki
+    8 noktayla karşılaştırarak TPI (Topographic Position Index) hesaplar.
 
-    Dokuz noktanın tamamı geçerli değilse TPI, vadi, tepe veya bakı
-    sınıflandırması yapılmaz. Bu aşamada topoğrafyaya dayalı sıcaklık
-    ve rüzgâr düzeltmesi uygulanmaz.
+    TPI, konumun kendi rakımı ile çevresindeki noktaların ortalama rakımı
+    arasındaki farktır. Negatif TPI vadi/çukur, pozitif TPI tepe/sırt
+    anlamına gelir. Bu sınıflandırma şu an yalnızca BİLGİLENDİRME amaçlıdır:
+    sıcaklık/rüzgâr tahminine sayısal bir düzeltme uygulanmaz (temp_offset=0.0,
+    wind_mult=1.0), çünkü bu düzeltmeyi güvenilir biçimde kalibre edecek kadar
+    geçmiş gözlem verisi henüz birikmemiştir. Bunun yerine kullanıcıya, arazi
+    tipi nedeniyle gerçek değerin bölgesel tahminden sapabileceği şeffafça
+    bildirilir (transparency_note).
     """
     d_lat = 0.011
     d_lon = 0.014
@@ -210,6 +216,10 @@ def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = Tru
 
     center_elev = None
     elevation_status = "unavailable"
+    tpi_value = None
+    terrain_type = "unknown"
+    terrain_label = "Topoğrafya sınıflandırması yapılmadı"
+    transparency_note = None
 
     try:
         r = requests.get(
@@ -233,6 +243,47 @@ def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = Tru
                 if len(valid_elevations) == 9:
                     center_elev = int(round(valid_elevations[0]))
                     elevation_status = "ok"
+
+                    surrounding_mean = sum(valid_elevations[1:]) / 8.0
+                    tpi_value = round(valid_elevations[0] - surrounding_mean, 1)
+
+                    if tpi_value <= -40.0:
+                        terrain_type = "vadi_tabani"
+                        terrain_label = f"🏞️ Vadi Tabanı (çevresine göre {abs(tpi_value):.0f} m alçakta)"
+                        transparency_note = (
+                            "📍 Bulunduğunuz nokta derin bir vadi tabanında. Bölgesel tahmin "
+                            "size en yakın gerçek istasyona dayanır; vadilerde gece soğuması "
+                            "ve nem birikimi nedeniyle gerçek sıcaklık ve rüzgâr, bu tahminden "
+                            "belirgin ölçüde farklı (genelde daha soğuk ve daha az rüzgârlı) "
+                            "olabilir. Bu fark için henüz sayısal bir düzeltme uygulanmıyor."
+                        )
+                    elif tpi_value <= -15.0:
+                        terrain_type = "coukur"
+                        terrain_label = f"🕳️ Çukur/Alçak Alan (çevresine göre {abs(tpi_value):.0f} m alçakta)"
+                        transparency_note = (
+                            "📍 Bulunduğunuz nokta çevresine göre alçak bir alanda. Gerçek "
+                            "sıcaklık ve rüzgâr, bölgesel tahminden hafifçe farklı olabilir."
+                        )
+                    elif tpi_value < 15.0:
+                        terrain_type = "duzluk"
+                        terrain_label = "➖ Düzlük / Ova (belirgin yükseklik farkı yok)"
+                        transparency_note = None
+                    elif tpi_value < 40.0:
+                        terrain_type = "yamac_sirt"
+                        terrain_label = f"⛰️ Yamaç/Sırt (çevresine göre {tpi_value:.0f} m yüksekte)"
+                        transparency_note = (
+                            "📍 Bulunduğunuz nokta çevresine göre yüksek bir yamaç/sırt üzerinde. "
+                            "Gerçek rüzgâr ve sıcaklık, bölgesel tahminden hafifçe farklı olabilir."
+                        )
+                    else:
+                        terrain_type = "tepe_zirve"
+                        terrain_label = f"🏔️ Tepe/Zirve (çevresine göre {tpi_value:.0f} m yüksekte)"
+                        transparency_note = (
+                            "📍 Bulunduğunuz nokta belirgin bir tepe/zirve üzerinde. Bölgesel "
+                            "tahmin size en yakın gerçek istasyona dayanır; yükseklerde rüzgâr "
+                            "genelde daha kuvvetli, sıcaklık ise daha düşük olabilir. Bu fark "
+                            "için henüz sayısal bir düzeltme uygulanmıyor."
+                        )
 
     except Exception:
         pass
@@ -281,16 +332,16 @@ def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = Tru
 
     return {
         "elev": center_elev,
-        "tpi": None,
-        "terrain_type": "unknown",
-        "terrain_label": "Topoğrafya sınıflandırması yapılmadı",
+        "tpi": tpi_value,
+        "terrain_type": terrain_type,
+        "terrain_label": terrain_label,
         "temp_offset": 0.0,
         "wind_mult": 1.0,
         "frost_boost": False,
         "elevation_status": elevation_status,
         "place_title": place_title,
+        "transparency_note": transparency_note,
     }
-
 
 
 
@@ -3064,6 +3115,9 @@ else:
                 if norm_obs_dist == norm_target and r_obs.get("temp") is not None:
                     matched_mgm_obs = r_obs
                     break
+
+        if topo.get("transparency_note"):
+        st.info(topo["transparency_note"])
 
     mgm_badge_html = ""
     if matched_mgm_obs and matched_mgm_obs.get("temp") is not None:
