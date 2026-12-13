@@ -5023,7 +5023,7 @@ else:
             })
             st.dataframe(display_df, use_container_width=True)
     
-                with st.expander("🗄️ SQLite Otomatik Doğrulama Veri Tabanı (Audit Log)"):
+            with st.expander("🗄️ SQLite Otomatik Doğrulama Veri Tabanı (Audit Log)"):
             logs_data = get_all_logs()
             if not logs_data.empty:
                 st.dataframe(logs_data, use_container_width=True)
