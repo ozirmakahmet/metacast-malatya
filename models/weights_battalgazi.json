@@ -1,0 +1,52 @@
+{
+  "location_key": "battalgazi",
+  "location_display_name": "Battalgazi (Meyvecilik Arş.)",
+  "ground_truth_source": "mgm",
+  "weights": [
+    0.391824,
+    -0.070024,
+    0.204886,
+    -0.118875,
+    0.842397,
+    -0.000717,
+    2.122644,
+    -0.745533
+  ],
+  "bias": -1.655612,
+  "mean": [
+    6.663993,
+    0.000138,
+    0.328042,
+    2.618136,
+    0.0,
+    0.0,
+    0.0,
+    13.021456
+  ],
+  "std": [
+    4.550542,
+    1.072886,
+    0.347857,
+    1.146731,
+    1.0,
+    1.0,
+    1.0,
+    7.997314
+  ],
+  "optimal_threshold": 0.49,
+  "last_calibrated_timestamp": "2026-12-13 19:58",
+  "total_logs_trained": 52106,
+  "live_station_records": 11,
+  "validation_metrics": {
+    "tn": 8166,
+    "fp": 139,
+    "fn": 190,
+    "tp": 289,
+    "brier": 0.0632,
+    "pod": 60.3,
+    "far": 32.5,
+    "csi": 0.468,
+    "threshold": 0.49
+  },
+  "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
+}

@@ -1,0 +1,52 @@
+{
+  "location_key": "malatya_malb",
+  "location_display_name": "Malatya (MALB)",
+  "ground_truth_source": "mgm",
+  "weights": [
+    0.272089,
+    -0.031891,
+    0.191232,
+    -0.028896,
+    0.912673,
+    -0.000382,
+    2.250823,
+    -0.741708
+  ],
+  "bias": -1.461214,
+  "mean": [
+    6.150328,
+    0.000121,
+    0.437255,
+    2.89275,
+    0.0,
+    0.0,
+    0.0,
+    12.176966
+  ],
+  "std": [
+    3.819309,
+    1.103865,
+    0.399676,
+    1.012525,
+    1.0,
+    1.0,
+    1.0,
+    8.087339
+  ],
+  "optimal_threshold": 0.48,
+  "last_calibrated_timestamp": "2026-12-13 19:45",
+  "total_logs_trained": 52106,
+  "live_station_records": 11,
+  "validation_metrics": {
+    "tn": 7940,
+    "fp": 144,
+    "fn": 244,
+    "tp": 456,
+    "brier": 0.0744,
+    "pod": 65.1,
+    "far": 24.0,
+    "csi": 0.54,
+    "threshold": 0.48
+  },
+  "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
+}

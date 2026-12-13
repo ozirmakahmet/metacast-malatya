@@ -1,0 +1,52 @@
+{
+  "location_key": "tulga_ltao",
+  "location_display_name": "Malatya Tulga Havalimanı (LTAO)",
+  "ground_truth_source": "mgm",
+  "weights": [
+    0.316313,
+    -0.020422,
+    0.176476,
+    -0.021479,
+    0.917799,
+    -0.000382,
+    2.278409,
+    -0.694188
+  ],
+  "bias": -1.533536,
+  "mean": [
+    6.147337,
+    -4e-05,
+    0.437054,
+    2.892085,
+    0.0,
+    0.0,
+    0.0,
+    12.155334
+  ],
+  "std": [
+    3.819106,
+    1.096862,
+    0.399663,
+    1.012953,
+    1.0,
+    1.0,
+    1.0,
+    8.092198
+  ],
+  "optimal_threshold": 0.45,
+  "last_calibrated_timestamp": "2026-12-13 19:46",
+  "total_logs_trained": 52156,
+  "live_station_records": 17,
+  "validation_metrics": {
+    "tn": 8059,
+    "fp": 145,
+    "fn": 202,
+    "tp": 378,
+    "brier": 0.0657,
+    "pod": 65.2,
+    "far": 27.7,
+    "csi": 0.521,
+    "threshold": 0.45
+  },
+  "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
+}

@@ -1,0 +1,52 @@
+{
+  "location_key": "doganyol",
+  "location_display_name": "Doğanyol",
+  "ground_truth_source": "mgm",
+  "weights": [
+    0.779726,
+    -0.048099,
+    -0.082949,
+    0.397121,
+    0.711325,
+    -0.000201,
+    1.77515,
+    -0.971104
+  ],
+  "bias": -1.256248,
+  "mean": [
+    4.966929,
+    6.1e-05,
+    0.144238,
+    4.447838,
+    0.0,
+    0.0,
+    0.0,
+    10.197789
+  ],
+  "std": [
+    3.059574,
+    1.074471,
+    0.231218,
+    0.67569,
+    1.0,
+    1.0,
+    1.0,
+    8.241109
+  ],
+  "optimal_threshold": 0.51,
+  "last_calibrated_timestamp": "2026-12-13 20:08",
+  "total_logs_trained": 52158,
+  "live_station_records": 18,
+  "validation_metrics": {
+    "tn": 7829,
+    "fp": 253,
+    "fn": 418,
+    "tp": 284,
+    "brier": 0.0839,
+    "pod": 40.5,
+    "far": 47.1,
+    "csi": 0.297,
+    "threshold": 0.51
+  },
+  "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
+}

@@ -1,0 +1,52 @@
+{
+  "location_key": "akcadag",
+  "location_display_name": "Akçadağ (Sultansuyu Tigem)",
+  "ground_truth_source": "mgm",
+  "weights": [
+    0.125188,
+    -0.010658,
+    0.102653,
+    -0.104756,
+    0.84551,
+    -0.000134,
+    2.196128,
+    -0.778376
+  ],
+  "bias": -1.512817,
+  "mean": [
+    6.354913,
+    0.000165,
+    0.455635,
+    2.674641,
+    0.0,
+    0.0,
+    0.0,
+    12.199848
+  ],
+  "std": [
+    4.051319,
+    1.129674,
+    0.426744,
+    1.006345,
+    1.0,
+    1.0,
+    1.0,
+    8.103065
+  ],
+  "optimal_threshold": 0.47,
+  "last_calibrated_timestamp": "2026-12-13 19:47",
+  "total_logs_trained": 52106,
+  "live_station_records": 11,
+  "validation_metrics": {
+    "tn": 7944,
+    "fp": 140,
+    "fn": 275,
+    "tp": 425,
+    "brier": 0.0749,
+    "pod": 60.7,
+    "far": 24.8,
+    "csi": 0.506,
+    "threshold": 0.47
+  },
+  "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
+}

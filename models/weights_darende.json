@@ -1,0 +1,52 @@
+{
+  "location_key": "darende",
+  "location_display_name": "Darende",
+  "ground_truth_source": "mgm",
+  "weights": [
+    0.604922,
+    0.034321,
+    -0.097191,
+    -0.04809,
+    0.714154,
+    -5.9e-05,
+    2.256098,
+    -0.721999
+  ],
+  "bias": -1.104251,
+  "mean": [
+    7.107999,
+    -0.000213,
+    0.150564,
+    3.194622,
+    0.0,
+    0.0,
+    0.0,
+    10.520091
+  ],
+  "std": [
+    4.934653,
+    1.096198,
+    0.264513,
+    0.96086,
+    1.0,
+    1.0,
+    1.0,
+    7.528481
+  ],
+  "optimal_threshold": 0.54,
+  "last_calibrated_timestamp": "2026-12-13 20:00",
+  "total_logs_trained": 52158,
+  "live_station_records": 18,
+  "validation_metrics": {
+    "tn": 7352,
+    "fp": 308,
+    "fn": 473,
+    "tp": 651,
+    "brier": 0.1064,
+    "pod": 57.9,
+    "far": 32.1,
+    "csi": 0.455,
+    "threshold": 0.54
+  },
+  "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
+}

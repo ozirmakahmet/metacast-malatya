@@ -1,0 +1,52 @@
+{
+  "location_key": "hekimhan",
+  "location_display_name": "Hekimhan",
+  "ground_truth_source": "mgm",
+  "weights": [
+    1.042489,
+    -0.027239,
+    0.157436,
+    0.078602,
+    0.674343,
+    -0.000223,
+    1.980683,
+    -0.526803
+  ],
+  "bias": -0.652127,
+  "mean": [
+    10.088211,
+    -0.000123,
+    0.185424,
+    2.964536,
+    0.0,
+    0.0,
+    0.0,
+    9.874148
+  ],
+  "std": [
+    5.795846,
+    1.133613,
+    0.24853,
+    0.799699,
+    1.0,
+    1.0,
+    1.0,
+    7.712019
+  ],
+  "optimal_threshold": 0.59,
+  "last_calibrated_timestamp": "2026-12-13 20:01",
+  "total_logs_trained": 52158,
+  "live_station_records": 18,
+  "validation_metrics": {
+    "tn": 6615,
+    "fp": 604,
+    "fn": 566,
+    "tp": 999,
+    "brier": 0.1449,
+    "pod": 63.8,
+    "far": 37.7,
+    "csi": 0.461,
+    "threshold": 0.59
+  },
+  "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
+}
