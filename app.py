@@ -3106,8 +3106,8 @@ else:
                     matched_mgm_obs = r_obs
                     break
 
-                if topo.get("transparency_note"):
-            st.info(topo["transparency_note"])
+            if topo.get("transparency_note"):
+                st.info(topo["transparency_note"])
 
     # --- Konum bazlı gerçek risk modelini yükle ---
     # Her konum artık KENDİ gerçek eğitilmiş modelini kullanır (Erhaç'ın modeli
