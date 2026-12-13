@@ -5023,10 +5023,32 @@ else:
             })
             st.dataframe(display_df, use_container_width=True)
     
-        with st.expander("🗄️ SQLite Otomatik Doğrulama Veri Tabanı (Audit Log)"):
+                with st.expander("🗄️ SQLite Otomatik Doğrulama Veri Tabanı (Audit Log)"):
             logs_data = get_all_logs()
             if not logs_data.empty:
                 st.dataframe(logs_data, use_container_width=True)
                 st.download_button("📥 Logları İndir (CSV)", data=logs_data.to_csv(index=False).encode("utf-8"), file_name="metacast_logs.csv", mime="text/csv")
             else:
                 st.caption("Henüz kayıt bulunmuyor.")
+
+        with st.expander("🗳️ Kullanıcı Geri Bildirimleri (Gerçek Gözlem Arşivi)"):
+            try:
+                fb_conn_view = sqlite3.connect("data/metacast_logs.db")
+                feedback_df = pd.read_sql_query(
+                    "SELECT * FROM user_feedback_events ORDER BY id DESC LIMIT 200",
+                    fb_conn_view,
+                )
+                fb_conn_view.close()
+            except Exception:
+                feedback_df = pd.DataFrame()
+
+            if not feedback_df.empty:
+                st.dataframe(feedback_df, use_container_width=True)
+                st.download_button(
+                    "📥 Geri Bildirimleri İndir (CSV)",
+                    data=feedback_df.to_csv(index=False).encode("utf-8"),
+                    file_name="user_feedback_events.csv",
+                    mime="text/csv",
+                )
+            else:
+                st.caption("Henüz kullanıcı geri bildirimi bulunmuyor.")
