@@ -5021,7 +5021,7 @@ else:
                 "Hadise": df["precip_type"],
                 "ML Riski (%)": probabilities.round(1),
             })
-                        st.dataframe(display_df, use_container_width=True)
+            st.dataframe(display_df, use_container_width=True)
 
             with st.expander("🗄️ SQLite Otomatik Doğrulama Veri Tabanı (Audit Log)"):
                 logs_data = get_all_logs()
