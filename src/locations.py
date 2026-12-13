@@ -4,11 +4,11 @@ Her konumun eğitim/tahmin için kullanacağı koordinatı ve hangi
 gerçek-gözlem kaynağından (ground truth) besleneceğini tek yerden tanımlar.
 Böylece hiçbir model başka bir konumun verisiyle yanlışlıkla eğitilmez.
 
-Yalnızca MGM resmi istasyon kayıtlarında (data/mgm_malatya_stations.json)
-GERÇEKTEN var olan ve canlı XML akışında (feed_staind dolu) bulunabilen
-istasyonlar burada "aktif" (has_live_feed=True) olarak işaretlenmiştir.
-feed_staind'i null olan veya MGM kaydı hiç bulunmayan konumlar, gerçek
-veri birikene kadar eğitim dışı tutulur (sadece gösterim amaçlı kalır).
+ÖNEMLİ: feed_staind değerleri statik MGM katalog sayfasından değil,
+canlı XML akışından (mgm_feed_probe.py ve mgm_observation_quality_audit.py
+çıktılarından) doğrulanmıştır. Statik katalog sayfası bazı otomatik
+istasyonlar için "istasyon numarası" sütununu boş bırakmış olsa da,
+gerçek canlı akışta bu istasyonların hepsinin bir feed ID'si vardır.
 """
 
 from dataclasses import dataclass
@@ -16,23 +16,21 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class LocationConfig:
-    key: str                      # dosya adlarında kullanılacak slug
-    display_name: str             # ekranda gösterilecek ad
+    key: str
+    display_name: str
     lat: float
     lon: float
-    elevation_m: float | None     # MGM kaydında doğrulanmamışsa None
+    elevation_m: float | None
     ground_truth_source: str      # "metar", "mgm", veya "none"
     metar_station_id: str | None = None
     mgm_feed_staind: str | None = None
     mgm_station_name: str | None = None
-    has_live_feed: bool = False   # feed_staind MGM canlı XML'de gerçekten var mı
-    nearest_active_proxy_key: str | None = None  # gerçek gözlemi olmayan konumlar için,
-    # coğrafi olarak en yakın AKTİF (gerçek veri akışı olan) istasyonun anahtarı.
-    # Tahmin bu istasyonun modeliyle üretilir; asla ortalama veya uydurma değer değildir.
-    nearest_active_proxy_distance_km: float | None = None  # şeffaflık için: gerçek mesafe
+    has_live_feed: bool = False
+    nearest_active_proxy_key: str | None = None
+    nearest_active_proxy_distance_km: float | None = None
 
 
-# --- Gerçek zamanlı gözlemi olan konumlar (model eğitiminde kullanılacak) ---
+# --- Gerçek zamanlı gözlemi doğrulanmış konumlar (model eğitiminde kullanılır) ---
 ACTIVE_LOCATIONS: dict[str, LocationConfig] = {
     "erhac": LocationConfig(
         key="erhac",
@@ -103,13 +101,13 @@ ACTIVE_LOCATIONS: dict[str, LocationConfig] = {
     ),
     "balaban": LocationConfig(
         key="balaban",
-        display_name="Balaban",
+        display_name="Balaban (Darende)",
         lat=38.4728,
         lon=37.5913,
         elevation_m=None,
         ground_truth_source="mgm",
         mgm_feed_staind="17842",
-        mgm_station_name="Balaban",
+        mgm_station_name="Darande/Balaban",
         has_live_feed=True,
     ),
     "dogansehir": LocationConfig(
@@ -131,23 +129,19 @@ ACTIVE_LOCATIONS: dict[str, LocationConfig] = {
         elevation_m=None,
         ground_truth_source="mgm",
         mgm_feed_staind="17845",
-        mgm_station_name="Kale",
+        mgm_station_name="Malatya/Kale",
         has_live_feed=True,
     ),
-}
-
-
-# --- MGM kaydı var ama canlı feed_staind boş (henüz gerçek veri akışı doğrulanmadı) ---
-PENDING_LOCATIONS: dict[str, LocationConfig] = {
     "battalgazi": LocationConfig(
         key="battalgazi",
         display_name="Battalgazi (Meyvecilik Arş.)",
         lat=38.4118,
         lon=38.3864,
         elevation_m=None,
-        ground_truth_source="none",
-        mgm_station_name="Meyvecilik Arş. (TAGEM)",
-        has_live_feed=False,
+        ground_truth_source="mgm",
+        mgm_feed_staind="18187",
+        mgm_station_name="Battalgazi/Meyvecilik Arş.(TAGEM)",
+        has_live_feed=True,
     ),
     "darende": LocationConfig(
         key="darende",
@@ -155,9 +149,10 @@ PENDING_LOCATIONS: dict[str, LocationConfig] = {
         lat=38.55,
         lon=37.51,
         elevation_m=None,
-        ground_truth_source="none",
+        ground_truth_source="mgm",
+        mgm_feed_staind="18185",
         mgm_station_name="Darende",
-        has_live_feed=False,
+        has_live_feed=True,
     ),
     "hekimhan": LocationConfig(
         key="hekimhan",
@@ -165,9 +160,10 @@ PENDING_LOCATIONS: dict[str, LocationConfig] = {
         lat=38.8163,
         lon=37.9329,
         elevation_m=None,
-        ground_truth_source="none",
+        ground_truth_source="mgm",
+        mgm_feed_staind="18183",
         mgm_station_name="Hekimhan",
-        has_live_feed=False,
+        has_live_feed=True,
     ),
     "kuluncak": LocationConfig(
         key="kuluncak",
@@ -175,9 +171,10 @@ PENDING_LOCATIONS: dict[str, LocationConfig] = {
         lat=38.8857,
         lon=37.6703,
         elevation_m=None,
-        ground_truth_source="none",
+        ground_truth_source="mgm",
+        mgm_feed_staind="18184",
         mgm_station_name="Kuluncak",
-        has_live_feed=False,
+        has_live_feed=True,
     ),
     "puturge": LocationConfig(
         key="puturge",
@@ -185,9 +182,10 @@ PENDING_LOCATIONS: dict[str, LocationConfig] = {
         lat=38.2,
         lon=38.87,
         elevation_m=None,
-        ground_truth_source="none",
+        ground_truth_source="mgm",
+        mgm_feed_staind="18186",
         mgm_station_name="Pütürge",
-        has_live_feed=False,
+        has_live_feed=True,
     ),
     "yazihan": LocationConfig(
         key="yazihan",
@@ -195,16 +193,31 @@ PENDING_LOCATIONS: dict[str, LocationConfig] = {
         lat=38.5968,
         lon=38.1878,
         elevation_m=None,
-        ground_truth_source="none",
+        ground_truth_source="mgm",
+        mgm_feed_staind="18188",
         mgm_station_name="Yazıhan",
-        has_live_feed=False,
+        has_live_feed=True,
+    ),
+    "doganyol": LocationConfig(
+        key="doganyol",
+        display_name="Doğanyol",
+        lat=38.3008,
+        lon=39.0267,
+        elevation_m=None,
+        ground_truth_source="mgm",
+        mgm_feed_staind="18352",
+        mgm_station_name="Doğanyol",
+        has_live_feed=True,
     ),
 }
 
 
-# --- MGM kaydı hiç yok (gösterim amaçlı NWP-only; model eğitimine girmez) ---
+# --- MGM istasyon kaydı/canlı feed'i hiç bulunmayan, gösterim amaçlı konumlar ---
+# Bunlar için model eğitimi yapılmaz; tahmin istenirse en yakın AKTİF istasyonun
+# gerçek modeli kullanılır (bkz. resolve_to_active_location), asla uydurma veya
+# ortalama bir değer üretilmez.
 DISPLAY_ONLY_LOCATIONS: dict[str, LocationConfig] = {
-        "merkez_bolge": LocationConfig(
+    "merkez_bolge": LocationConfig(
         key="merkez_bolge",
         display_name="Malatya Merkez (Hürriyet Parkı / Şehir Merkezi)",
         lat=38.3552,
@@ -212,10 +225,6 @@ DISPLAY_ONLY_LOCATIONS: dict[str, LocationConfig] = {
         elevation_m=None,
         ground_truth_source="none",
         has_live_feed=False,
-        # Şehir merkezinde (Hürriyet Parkı çevresi) gerçek bir MGM istasyonu yok.
-        # Coğrafi olarak en yakın, canlı veri akışı doğrulanmış istasyon: Tulga
-        # Havalimanı (LTAO), yaklaşık 5.2 km uzaklıkta. Tahmin bu istasyonun
-        # gerçek modeliyle üretilir; iki noktanın verisi karıştırılmaz.
         nearest_active_proxy_key="tulga_ltao",
         nearest_active_proxy_distance_km=5.2,
     ),
@@ -227,17 +236,13 @@ DISPLAY_ONLY_LOCATIONS: dict[str, LocationConfig] = {
         elevation_m=None,
         ground_truth_source="none",
         has_live_feed=False,
-    ),
-    "doganyol": LocationConfig(
-        key="doganyol",
-        display_name="Doğanyol",
-        lat=38.3008,
-        lon=39.0267,
-        elevation_m=None,
-        ground_truth_source="none",
-        has_live_feed=False,
+        nearest_active_proxy_key="malatya_malb",
+        nearest_active_proxy_distance_km=5.2,
     ),
 }
+
+# Geriye dönük uyumluluk: artık boş, ama başka kodun import ettiği ihtimaline karşı duruyor.
+PENDING_LOCATIONS: dict[str, LocationConfig] = {}
 
 
 def get_active_location(key: str) -> LocationConfig:
@@ -256,8 +261,8 @@ def all_active_location_keys() -> list[str]:
 
 
 def get_any_location(key: str) -> LocationConfig:
-    """Aktif, bekleyen veya gösterim-amaçlı fark etmeksizin herhangi bir konumu döndürür."""
-    for registry in (ACTIVE_LOCATIONS, PENDING_LOCATIONS, DISPLAY_ONLY_LOCATIONS):
+    """Aktif veya gösterim-amaçlı fark etmeksizin herhangi bir konumu döndürür."""
+    for registry in (ACTIVE_LOCATIONS, DISPLAY_ONLY_LOCATIONS, PENDING_LOCATIONS):
         if key in registry:
             return registry[key]
     raise KeyError(f"Bilinmeyen konum: {key}")
@@ -267,8 +272,7 @@ def resolve_to_active_location(key: str) -> LocationConfig:
     """Verilen konum anahtarını, gerçek model tahmini üretilebilecek AKTİF bir
     konuma çözümler. Konum zaten aktifse kendisini döndürür; değilse ve bir
     'nearest_active_proxy_key' tanımlıysa, o gerçek istasyonun konfigürasyonunu
-    döndürür. Hiçbir proxy tanımlı değilse hata fırlatır (sessizce uydurma
-    tahmin üretmek yerine)."""
+    döndürür. Hiçbir proxy tanımlı değilse hata fırlatır."""
     location = get_any_location(key)
     if location.key in ACTIVE_LOCATIONS:
         return location
