@@ -3619,6 +3619,61 @@ else:
         )
         st.caption("❄️ Zirai Don Aktif" if is_radiation_frost_danger else "Koridor & Faz Normal")
 
+        with st.expander("🗳️ Şu an bulunduğunuz yerde ne yaşanıyor? (Tahminimizi iyileştirmemize yardımcı olun)", expanded=False):
+        st.caption(
+            "Bu, tamamen gönüllü bir geri bildirimdir. Verdiğiniz yanıt, modelin "
+            "gelecekteki tahminlerini gerçek gözlemlerle karşılaştırıp öğrenmesi için kullanılır."
+        )
+        feedback_options = [
+            "☀️ Açık / Kuru",
+            "💧 Yağmur",
+            "❄️ Kar",
+            "🌨️ Karla Karışık Yağmur",
+            "⚡ Fırtına / Gök Gürültülü",
+            "🧊 Dolu",
+            "🌫️ Sis",
+            "💨 Kuvvetli Rüzgâr",
+        ]
+        fb_col1, fb_col2 = st.columns([3, 1])
+        with fb_col1:
+            selected_feedback = st.selectbox(
+                "Seçiminiz:",
+                options=feedback_options,
+                key="user_feedback_select",
+                label_visibility="collapsed",
+            )
+        with fb_col2:
+            feedback_submitted = st.button("Gönder", use_container_width=True, key="user_feedback_submit")
+
+        if feedback_submitted:
+            try:
+                fb_conn = sqlite3.connect("data/metacast_logs.db")
+                fb_cursor = fb_conn.cursor()
+                fb_cursor.execute(
+                    """
+                    INSERT INTO user_feedback_events
+                    (submitted_at_utc, location_key, location_display_name, lat, lon,
+                     reported_event, model_predicted_event, model_predicted_risk_pct, note)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                        dist_tag,
+                        active_location_name,
+                        float(dist_lat),
+                        float(dist_lon),
+                        selected_feedback,
+                        df["precip_type"].iloc[cur_idx] if "precip_type" in df.columns and len(df) > cur_idx else None,
+                        float(risk_score) if "risk_score" in dir() else None,
+                        None,
+                    ),
+                )
+                fb_conn.commit()
+                fb_conn.close()
+                st.success("Teşekkürler! Geri bildiriminiz kaydedildi.")
+            except Exception as fb_error:
+                st.warning(f"Geri bildirim kaydedilemedi: {fb_error}")
+
     base_temp_day = temp.copy()
     base_precip_day = precip.copy()
 
