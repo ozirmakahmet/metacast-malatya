@@ -57,7 +57,7 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
         "timezone": "Europe/Istanbul",
     }
 
-        print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
+    print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
 
     df_arch = None
     last_error = None
