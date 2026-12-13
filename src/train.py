@@ -57,25 +57,32 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
         "timezone": "Europe/Istanbul",
     }
 
-    print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
+        print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
 
-    resp = None
+    df_arch = None
     last_error = None
-    for attempt in range(3):
+    for attempt in range(4):
         try:
             resp = requests.get(url, params=params, timeout=90)
+            if resp.status_code == 429:
+                wait_s = 20 * (attempt + 1)
+                print(f"[MetaCast Train] {location.display_name} rate limit (429), {wait_s}s bekleniyor (deneme {attempt + 1}/4)...")
+                time.sleep(wait_s)
+                continue
             resp.raise_for_status()
+            hourly_payload = resp.json().get("hourly", {})
+            if "time" not in hourly_payload or not hourly_payload["time"]:
+                raise ValueError("API yanıtında 'time' alanı boş veya eksik")
+            df_arch = pd.DataFrame(hourly_payload)
+            df_arch["time"] = pd.to_datetime(df_arch["time"])
+            df_arch = df_arch.dropna()
             break
-        except requests.exceptions.RequestException as error:
+        except (requests.exceptions.RequestException, ValueError) as error:
             last_error = error
-            print(f"[MetaCast Train] {location.display_name} deneme {attempt + 1}/3 başarısız: {error}")
-            time.sleep(5)
-    if resp is None:
-        raise last_error
-
-    df_arch = pd.DataFrame(resp.json().get("hourly", {}))
-    df_arch["time"] = pd.to_datetime(df_arch["time"])
-    df_arch = df_arch.dropna()
+            print(f"[MetaCast Train] {location.display_name} deneme {attempt + 1}/4 başarısız: {error}")
+            time.sleep(8)
+    if df_arch is None:
+        raise last_error if last_error else RuntimeError(f"{location.display_name}: arşiv verisi alınamadı")
 
     try:
         bridge_resp = requests.get(
@@ -587,9 +594,8 @@ def retrain_from_logs(min_new_records=50):
             summaries.append(retrain_location(location))
         except Exception as error:
             summaries.append(f"{location.display_name}: HATA - {error}")
-        time.sleep(3)
+        time.sleep(8)
     return True, " | ".join(summaries)
-
 
 if __name__ == "__main__":
     _, summary_msg = retrain_from_logs(min_new_records=0)
