@@ -48,6 +48,22 @@ def init_db():
         )
         """
     )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_feedback_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            submitted_at_utc TEXT NOT NULL,
+            location_key TEXT,
+            location_display_name TEXT,
+            lat REAL,
+            lon REAL,
+            reported_event TEXT NOT NULL,
+            model_predicted_event TEXT,
+            model_predicted_risk_pct REAL,
+            note TEXT
+        )
+        """
+    )
     conn.commit()
     conn.close()
 
