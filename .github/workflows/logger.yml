@@ -37,10 +37,14 @@ jobs:
             echo "v5 modeli güncel; günlük kalibrasyon saati (00:00 UTC) bekleniyor."
           fi
 
-      - name: Veritabanını ve Modeli Depoya Kaydet (Commit & Push)
+            - name: Veritabanını ve Modeli Depoya Kaydet (Commit & Push)
         run: |
           git config --global user.name "MetaCast-Bot"
           git config --global user.email "bot@metacast.local"
-          git add data/metacast_logs.db models/metacast_weights.json || true
+          git add data/metacast_logs.db models/*.json || true
           git commit -m "Auto-Log: Saatlik istasyon ölçümü ve kalibrasyon [skip ci]" || exit 0
-          git push
+          for i in 1 2 3 4 5; do
+            git pull --rebase origin main && git push && break
+            echo "Push başarısız, tekrar deneniyor ($i/5)..."
+            sleep 5
+          done
