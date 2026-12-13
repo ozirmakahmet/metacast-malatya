@@ -2,6 +2,7 @@ import json
 import math
 import os
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -57,8 +58,21 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
     }
 
     print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
-    resp = requests.get(url, params=params, timeout=90)
-    resp.raise_for_status()
+
+    resp = None
+    last_error = None
+    for attempt in range(3):
+        try:
+            resp = requests.get(url, params=params, timeout=90)
+            resp.raise_for_status()
+            break
+        except requests.exceptions.RequestException as error:
+            last_error = error
+            print(f"[MetaCast Train] {location.display_name} deneme {attempt + 1}/3 başarısız: {error}")
+            time.sleep(5)
+    if resp is None:
+        raise last_error
+
     df_arch = pd.DataFrame(resp.json().get("hourly", {}))
     df_arch["time"] = pd.to_datetime(df_arch["time"])
     df_arch = df_arch.dropna()
@@ -290,7 +304,6 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
     """Erhaç dışındaki konumlar için: mgm_raw_observations tablosundan, YALNIZCA bu
     konumun kendi feed_staind'ine ait gerçek ölçümlerle eğitim örnekleri üretir."""
     if not location.mgm_feed_staind or not os.path.exists(DB_PATH):
-        print(f"[DEBUG {location.key}] feed_staind yok veya DB bulunamadı.")
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
 
     try:
@@ -301,14 +314,12 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
             params=(location.mgm_feed_staind,),
         )
         conn.close()
-    except Exception as e:
-        print(f"[DEBUG {location.key}] SQL hatası: {e}")
+    except Exception:
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
-
-    print(f"[DEBUG {location.key}] feed_staind={location.mgm_feed_staind} -> {len(df_mgm)} ham satır bulundu.")
 
     if df_mgm.empty:
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+
     df_mgm["hour_key"] = (
         pd.to_datetime(df_mgm["captured_at_utc"], utc=True, errors="coerce")
         .dt.tz_convert(TR_TZ)
@@ -329,31 +340,20 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
             continue
         hk = row["hour_key"]
         prev = obs_by_hour.get(hk)
-        # Aynı saatte birden fazla kayıt varsa, don riski için güvenli tarafta kal: en düşük sıcaklık
         if prev is None or t_val < prev["obs_temp"]:
             obs_by_hour[hk] = {"obs_temp": t_val, "obs_wind": w_val}
-
-        print(f"[DEBUG {location.key}] obs_by_hour sözlüğünde {len(obs_by_hour)} farklı saat var.")
-    if obs_by_hour:
-        sample_keys = list(obs_by_hour.keys())[:3]
-        print(f"[DEBUG {location.key}] örnek saatler: {sample_keys}")
 
     if not obs_by_hour:
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
 
     hist_lookup = df_hist.set_index("time")
-    print(f"[DEBUG {location.key}] hist_lookup aralığı: {hist_lookup.index.min()} -> {hist_lookup.index.max()}")
     X_live, y_live, w_live = [], [], []
 
-    skip_not_in_hist = 0
-    skip_future_oob = 0
     for hk, cur_obs in obs_by_hour.items():
         if hk not in hist_lookup.index:
-            skip_not_in_hist += 1
             continue
         future_keys = [hk + timedelta(hours=k) for k in range(1, lead_hours + 1)]
         if max(future_keys) > hist_lookup.index.max():
-            skip_future_oob += 1
             continue
 
         h_row = hist_lookup.loc[hk]
@@ -408,10 +408,7 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
 
         X_live.append([w_spd, p_diff, m_blk, g_fac, is_snow, is_hail, frost_idx, dew_dep])
         y_live.append(1.0 if future_hazard else 0.0)
-        # Ham/kalibre edilmemiş MGM sensör verisi -> METAR'dan daha düşük güven ağırlığı
         w_live.append(4.0)
-
-    print(f"[DEBUG {location.key}] atlanan: hist'te yok={skip_not_in_hist}, gelecek aralık dışı={skip_future_oob}, kullanılan={len(X_live)}")
 
     if not X_live:
         return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
@@ -533,8 +530,6 @@ def save_weights_for_location(location: LocationConfig, weights, bias, mean, std
         json.dump(payload, f, indent=2, ensure_ascii=False)
     print(f"[MetaCast Train] {location.display_name} ağırlıkları kaydedildi -> {out_path}")
 
-    # Geriye dönük uyumluluk: app.py çok-konumlu yapıya geçene kadar hâlâ tek dosya okuyor.
-    # En güvenilir kaynak olan Erhaç (METAR) sonucu bu eski dosya adıyla da kaydedilir.
     if location.key == "erhac":
         legacy_path = os.path.join(MODELS_DIR, "metacast_weights.json")
         with open(legacy_path, "w", encoding="utf-8") as f:
@@ -585,7 +580,6 @@ def retrain_location(location: LocationConfig, lead_hours=3):
 
 def retrain_from_logs(min_new_records=50):
     """Her aktif konumu KENDİ koordinatı ve KENDİ gerçek gözlem kaynağıyla ayrı ayrı eğitir."""
-    import time
     summaries = []
     for key in all_active_location_keys():
         location = ACTIVE_LOCATIONS[key]
