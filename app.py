@@ -1742,21 +1742,11 @@ try:
     last_calib_str = payload.get("last_calibrated_timestamp", "İlk Kurulum")
     total_calib_logs = payload.get("total_logs_trained", 0)
     optimal_thr_pct = float(payload.get("optimal_threshold", 0.35)) * 100.0
-    if payload.get("season_profile") != "Winter-Weighted Malatya Basin v5 (Basin-Wide Calibrated)":
-        try:
-            from src.train import retrain_from_logs
-            retrain_from_logs(min_new_records=0)
-            with open("models/metacast_weights.json", "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            weights = np.array(payload["weights"])
-            bias = payload["bias"]
-            mean = np.array(payload["mean"])
-            std = np.array(payload["std"])
-            optimal_thr_pct = float(payload.get("optimal_threshold", 0.35)) * 100.0
-            last_calib_str = payload.get("last_calibrated_timestamp", "Güncellendi")
-            total_calib_logs = payload.get("total_logs_trained", 0)
-        except Exception:
-            pass
+        # NOT: Model eğitimi artık GitHub Actions tarafından (günde bir kez, src/train.py ile)
+    # yapılıyor ve sonuç git'e commit ediliyor. Streamlit uygulaması kendi içinde ASLA
+    # eğitim tetiklemez — bu hem kullanıcıyı dakikalarca bekletir hem de GitHub Actions'ın
+    # eğittiği modelle çakışma riski taşır. Burada sadece mevcut dosyayı okuruz.
+    pass
 except Exception as e:
     st.error(f"Model ağırlıkları yüklenemedi: {e}")
     st.stop()
