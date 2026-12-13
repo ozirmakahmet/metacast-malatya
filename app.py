@@ -3106,8 +3106,70 @@ else:
                     matched_mgm_obs = r_obs
                     break
 
-        if topo.get("transparency_note"):
+                if topo.get("transparency_note"):
             st.info(topo["transparency_note"])
+
+    # --- Konum bazlı gerçek risk modelini yükle ---
+    # Her konum artık KENDİ gerçek eğitilmiş modelini kullanır (Erhaç'ın modeli
+    # değil). Seçilen konum doğrudan aktif değilse (ör. "Merkez", "Yeşilyurt"),
+    # coğrafi olarak en yakın GERÇEK istasyonun modeli kullanılır ve bu
+    # kullanıcıya şeffafça bildirilir.
+    try:
+        from src.locations import ACTIVE_LOCATIONS, DISPLAY_ONLY_LOCATIONS, resolve_to_active_location
+    except ImportError:
+        from locations import ACTIVE_LOCATIONS, DISPLAY_ONLY_LOCATIONS, resolve_to_active_location
+
+    try:
+        feed_id_for_lookup = str(dist_info.get("feed_staind") or "").strip()
+    except NameError:
+        feed_id_for_lookup = ""
+
+    resolved_loc = None
+    resolved_distance_km = None
+
+    if feed_id_for_lookup:
+        for _loc in ACTIVE_LOCATIONS.values():
+            if _loc.mgm_feed_staind and str(_loc.mgm_feed_staind).strip() == feed_id_for_lookup:
+                resolved_loc = _loc
+                break
+
+    if resolved_loc is None and dist_tag in ACTIVE_LOCATIONS:
+        resolved_loc = ACTIVE_LOCATIONS[dist_tag]
+
+    if resolved_loc is None and dist_tag in DISPLAY_ONLY_LOCATIONS:
+        resolved_loc = resolve_to_active_location(dist_tag)
+        resolved_distance_km = DISPLAY_ONLY_LOCATIONS[dist_tag].nearest_active_proxy_distance_km
+
+    if resolved_loc is None:
+        best_dist = None
+        for _loc in ACTIVE_LOCATIONS.values():
+            _dlat = (dist_lat - _loc.lat) * 111.0
+            _dlon = (dist_lon - _loc.lon) * 111.0 * math.cos(math.radians(dist_lat))
+            _d_km = math.sqrt(_dlat ** 2 + _dlon ** 2)
+            if best_dist is None or _d_km < best_dist:
+                best_dist, resolved_loc = _d_km, _loc
+        resolved_distance_km = round(best_dist, 1) if best_dist is not None else None
+
+    try:
+        with open(f"models/weights_{resolved_loc.key}.json", "r", encoding="utf-8") as f_loc:
+            loc_payload = json.load(f_loc)
+        weights = np.array(loc_payload["weights"])
+        bias = loc_payload["bias"]
+        mean = np.array(loc_payload["mean"])
+        std = np.array(loc_payload["std"])
+        optimal_thr_pct = float(loc_payload.get("optimal_threshold", 0.35)) * 100.0
+        last_calib_str = loc_payload.get("last_calibrated_timestamp", "İlk Kurulum")
+        total_calib_logs = loc_payload.get("total_logs_trained", 0)
+        if resolved_distance_km is not None:
+            st.caption(
+                f"🧠 Risk modeli kaynağı: **{resolved_loc.display_name}** "
+                f"(en yakın gerçek istasyon, ~{resolved_distance_km:.1f} km)"
+            )
+        else:
+            st.caption(f"🧠 Risk modeli kaynağı: **{resolved_loc.display_name}**")
+    except Exception as loc_model_err:
+        st.caption(f"⚠️ Bu konum için özel model yüklenemedi, genel (Erhaç) model kullanılıyor: {loc_model_err}")
+
     mgm_badge_html = ""
     if matched_mgm_obs and matched_mgm_obs.get("temp") is not None:
         hum_part = f" • Nem %{matched_mgm_obs['humidity']:.0f}" if matched_mgm_obs.get("humidity") is not None else ""
