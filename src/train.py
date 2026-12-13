@@ -323,8 +323,8 @@ def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
             fields = json.loads(row["raw_fields_json"])
         except Exception:
             continue
-        t_val = _parse_mgm_numeric(fields, ("sicaklik", "Sicaklik"))
-        w_val = _parse_mgm_numeric(fields, ("ruzgarHiz", "RuzgarHiz"))
+                t_val = _parse_mgm_numeric(fields, ("tmp", "sicaklik", "Sicaklik"))
+        w_val = _parse_mgm_numeric(fields, ("ws", "ruzgarHiz", "RuzgarHiz"))
         if t_val is None:
             continue
         hk = row["hour_key"]
