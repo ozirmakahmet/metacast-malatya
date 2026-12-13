@@ -3116,9 +3116,8 @@ else:
                     matched_mgm_obs = r_obs
                     break
 
-    if topo.get("transparency_note"):
-    st.info(topo["transparency_note"])
-
+        if topo.get("transparency_note"):
+        st.info(topo["transparency_note"])
     mgm_badge_html = ""
     if matched_mgm_obs and matched_mgm_obs.get("temp") is not None:
         hum_part = f" • Nem %{matched_mgm_obs['humidity']:.0f}" if matched_mgm_obs.get("humidity") is not None else ""
