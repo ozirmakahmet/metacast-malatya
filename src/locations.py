@@ -26,6 +26,10 @@ class LocationConfig:
     mgm_feed_staind: str | None = None
     mgm_station_name: str | None = None
     has_live_feed: bool = False   # feed_staind MGM canlı XML'de gerçekten var mı
+    nearest_active_proxy_key: str | None = None  # gerçek gözlemi olmayan konumlar için,
+    # coğrafi olarak en yakın AKTİF (gerçek veri akışı olan) istasyonun anahtarı.
+    # Tahmin bu istasyonun modeliyle üretilir; asla ortalama veya uydurma değer değildir.
+    nearest_active_proxy_distance_km: float | None = None  # şeffaflık için: gerçek mesafe
 
 
 # --- Gerçek zamanlı gözlemi olan konumlar (model eğitiminde kullanılacak) ---
@@ -200,14 +204,20 @@ PENDING_LOCATIONS: dict[str, LocationConfig] = {
 
 # --- MGM kaydı hiç yok (gösterim amaçlı NWP-only; model eğitimine girmez) ---
 DISPLAY_ONLY_LOCATIONS: dict[str, LocationConfig] = {
-    "merkez_bolge": LocationConfig(
+        "merkez_bolge": LocationConfig(
         key="merkez_bolge",
-        display_name="Malatya Merkez (Battalgazi / Yeşilyurt bölgesi)",
+        display_name="Malatya Merkez (Hürriyet Parkı / Şehir Merkezi)",
         lat=38.3552,
         lon=38.3095,
         elevation_m=None,
         ground_truth_source="none",
         has_live_feed=False,
+        # Şehir merkezinde (Hürriyet Parkı çevresi) gerçek bir MGM istasyonu yok.
+        # Coğrafi olarak en yakın, canlı veri akışı doğrulanmış istasyon: Tulga
+        # Havalimanı (LTAO), yaklaşık 5.2 km uzaklıkta. Tahmin bu istasyonun
+        # gerçek modeliyle üretilir; iki noktanın verisi karıştırılmaz.
+        nearest_active_proxy_key="tulga_ltao",
+        nearest_active_proxy_distance_km=5.2,
     ),
     "yesilyurt": LocationConfig(
         key="yesilyurt",
@@ -251,3 +261,20 @@ def get_any_location(key: str) -> LocationConfig:
         if key in registry:
             return registry[key]
     raise KeyError(f"Bilinmeyen konum: {key}")
+
+
+def resolve_to_active_location(key: str) -> LocationConfig:
+    """Verilen konum anahtarını, gerçek model tahmini üretilebilecek AKTİF bir
+    konuma çözümler. Konum zaten aktifse kendisini döndürür; değilse ve bir
+    'nearest_active_proxy_key' tanımlıysa, o gerçek istasyonun konfigürasyonunu
+    döndürür. Hiçbir proxy tanımlı değilse hata fırlatır (sessizce uydurma
+    tahmin üretmek yerine)."""
+    location = get_any_location(key)
+    if location.key in ACTIVE_LOCATIONS:
+        return location
+    if location.nearest_active_proxy_key:
+        return get_active_location(location.nearest_active_proxy_key)
+    raise KeyError(
+        f"'{key}' için ne gerçek veri akışı ne de tanımlı bir yakın-istasyon "
+        f"proxy'si var. Bu konum için model tahmini üretilemez."
+    )
