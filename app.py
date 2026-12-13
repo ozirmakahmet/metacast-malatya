@@ -3617,7 +3617,7 @@ else:
             delta=risk_lbl,
             delta_color="off",
         )
-                st.caption("❄️ Zirai Don Aktif" if is_radiation_frost_danger else "Koridor & Faz Normal")
+            st.caption("❄️ Zirai Don Aktif" if is_radiation_frost_danger else "Koridor & Faz Normal")
 
         with st.expander("🗳️ Şu an bulunduğunuz yerde ne yaşanıyor? (Tahminimizi iyileştirmemize yardımcı olun)", expanded=False):
             st.caption(
