@@ -3666,7 +3666,7 @@ else:
                         float(dist_lon),
                         selected_feedback,
                         df["precip_type"].iloc[cur_idx] if "precip_type" in df.columns and len(df) > cur_idx else None,
-                        float(risk_score) if "risk_score" in dir() else None,
+                        float(risk_score) if isinstance(risk_score, (int, float)) else None,
                         None,
                     ),
                 )
