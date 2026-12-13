@@ -5048,7 +5048,7 @@ else:
                         "📥 Geri Bildirimleri İndir (CSV)",
                         data=feedback_df.to_csv(index=False).encode("utf-8"),
                         file_name="user_feedback_events.csv",
-                    mime="text/csv",
-                )
-            else:
-                st.caption("Henüz kullanıcı geri bildirimi bulunmuyor.")
+                        mime="text/csv",
+                    )
+                else:
+                    st.caption("Henüz kullanıcı geri bildirimi bulunmuyor.")
