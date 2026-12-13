@@ -29,7 +29,7 @@ jobs:
         run: |
           python src/cron_logger.py
 
-            - name: Model Ağırlıklarını ve 2024 Doğrulamasını Güncelle (v5)
+      - name: Model Ağırlıklarını ve 2024 Doğrulamasını Güncelle (v5)
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%H)" = "00" ] || ! grep -q "v5 (Basin-Wide Calibrated)" models/metacast_weights.json 2>/dev/null; then
             python src/train.py
