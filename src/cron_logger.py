@@ -132,6 +132,26 @@ def parse_metar_hazards(raw_ob: str) -> list[str]:
     return hazards
 
 
+def parse_metar_observed_phase(raw_ob: str) -> str:
+    """METAR ham metninden GERÇEKTE gözlemlenen yağış fazını tek bir kategoriye indirger.
+    Yalnızca METAR'ın kendi standart kodlarına dayanır; hiçbir değer tahmin edilmez."""
+    tokens = set(str(raw_ob or "").upper().split())
+
+    snow_mix_tokens = {"RASN", "SNRA", "-RASN", "+RASN", "-SNRA", "+SNRA"}
+    snow_only_tokens = {"SN", "-SN", "+SN", "SHSN", "-SHSN", "+SHSN", "BLSN", "DRSN"}
+    rain_tokens = {"RA", "-RA", "+RA", "SHRA", "-SHRA", "+SHRA", "DZ", "-DZ", "+DZ"}
+    hail_tokens = {"GR", "+GR", "-GR", "GS", "+GS", "-GS", "SHGR", "SHGS"}
+
+    if tokens & hail_tokens:
+        return "Dolu"
+    if tokens & snow_mix_tokens:
+        return "Karla Karışık Yağmur"
+    if tokens & snow_only_tokens:
+        return "Kar"
+    if tokens & rain_tokens:
+        return "Yağmur"
+    return "Yok"
+
 def run_hourly_logging():
     init_db()
 
