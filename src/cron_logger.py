@@ -14,6 +14,8 @@ if str(SRC_DIR) not in sys.path:
 
 TR_TZ = timezone(timedelta(hours=3))
 DB_PATH = "data/metacast_logs.db"
+LAT_ERHAC = 38.4312
+LON_ERHAC = 38.0898
 
 
 def to_finite_float(value):
@@ -48,39 +50,7 @@ def init_db():
         )
         """
     )
-        cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS user_feedback_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            submitted_at_utc TEXT NOT NULL,
-            location_key TEXT,
-            location_display_name TEXT,
-            lat REAL,
-            lon REAL,
-            reported_event TEXT NOT NULL,
-            model_predicted_event TEXT,
-            model_predicted_risk_pct REAL,
-            note TEXT
-        )
-        """
-    )
-        cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS user_feedback_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            submitted_at_utc TEXT NOT NULL,
-            location_key TEXT,
-            location_display_name TEXT,
-            lat REAL,
-            lon REAL,
-            reported_event TEXT NOT NULL,
-            model_predicted_event TEXT,
-            model_predicted_risk_pct REAL,
-            note TEXT
-        )
-        """
-    )
-        cursor.execute(
+    cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS user_feedback_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -151,6 +121,155 @@ def parse_metar_observed_phase(raw_ob: str) -> str:
     if tokens & rain_tokens:
         return "Yağmur"
     return "Yok"
+
+
+def classify_predicted_phase(wet_bulb_c, temp_850hpa_c, freezing_level_m, precip_mm, station_elev_m=862.0):
+    """app.py'deki ile aynı mantıkla, NWP verisinden beklenen yağış fazını sınıflandırır.
+    Yağış yoksa (precip_mm çok düşükse) 'Yok' döner."""
+    if precip_mm is None or precip_mm <= 0.05:
+        return "Yok"
+    if wet_bulb_c is None:
+        return None
+    if wet_bulb_c <= 0.5 or (temp_850hpa_c is not None and temp_850hpa_c <= -5.0 and freezing_level_m is not None and freezing_level_m <= (station_elev_m + 250)):
+        return "Kar"
+    if wet_bulb_c <= 1.8 and temp_850hpa_c is not None and temp_850hpa_c <= -3.0:
+        return "Karla Karışık Yağmur"
+    return "Yağmur"
+
+
+def run_phase_diagnosis():
+    """Erhaç için: NWP'nin o saatteki faz tahminini METAR'ın gerçek gözlemiyle karşılaştırır.
+    Uyuşmazlık varsa, o anki tüm fiziksel değerlere bakarak olası nedeni açıklayan bir
+    teşhis notu üretir. Hiçbir değer uydurulmaz; yalnızca mevcut sayısal verilerden
+    kural tabanlı bir açıklama kurulur."""
+    try:
+        metar_resp = requests.get(
+            "https://aviationweather.gov/api/data/metar?ids=LTAT&format=json",
+            timeout=8,
+        )
+        metar_payload = metar_resp.json() if metar_resp.status_code == 200 else []
+        if not (isinstance(metar_payload, list) and metar_payload):
+            return
+        raw_ob = metar_payload[0].get("rawOb", "")
+        observed_phase = parse_metar_observed_phase(raw_ob)
+    except Exception as error:
+        print(f"[Faz Teşhisi] METAR alınamadı: {error}")
+        return
+
+    try:
+        nwp_resp = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": LAT_ERHAC,
+                "longitude": LON_ERHAC,
+                "hourly": [
+                    "wet_bulb_temperature_2m",
+                    "temperature_850hPa",
+                    "freezing_level_height",
+                    "precipitation",
+                    "cloud_cover",
+                    "relative_humidity_2m",
+                    "temperature_2m",
+                ],
+                "models": "ecmwf_ifs",
+                "forecast_days": 1,
+                "timezone": "Europe/Istanbul",
+            },
+            timeout=10,
+        )
+        nwp_resp.raise_for_status()
+        hourly = nwp_resp.json().get("hourly", {})
+        if not hourly.get("time"):
+            return
+        now_hour = datetime.now(TR_TZ).hour
+        idx = now_hour if now_hour < len(hourly["time"]) else len(hourly["time"]) - 1
+
+        def _val(key):
+            arr = hourly.get(key) or hourly.get(f"{key}_ecmwf_ifs")
+            if arr is None:
+                return None
+            v = arr[idx]
+            return float(v) if v is not None else None
+
+        wet_bulb = _val("wet_bulb_temperature_2m")
+        t850 = _val("temperature_850hPa")
+        frz_level = _val("freezing_level_height")
+        precip = _val("precipitation")
+        cloud = _val("cloud_cover")
+        humidity = _val("relative_humidity_2m")
+        surf_temp = _val("temperature_2m")
+    except Exception as error:
+        print(f"[Faz Teşhisi] NWP verisi alınamadı: {error}")
+        return
+
+    predicted_phase = classify_predicted_phase(wet_bulb, t850, frz_level, precip)
+    if predicted_phase is None:
+        return
+
+    phase_match = 1 if predicted_phase == observed_phase else 0
+    diagnosis_note = None
+
+    if phase_match == 0 and observed_phase != "Yok":
+        reasons = []
+        if predicted_phase == "Kar" and observed_phase in ("Yağmur", "Karla Karışık Yağmur"):
+            if wet_bulb is not None and wet_bulb > -0.5:
+                reasons.append(
+                    f"Islak hazne sıcaklığı ({wet_bulb:.1f}°C) kar eşiğine yakın ama üzerindeydi; "
+                    f"soğuma beklenen seviyeye tam yerleşememiş olabilir."
+                )
+            if t850 is not None and t850 > -5.0:
+                reasons.append(f"850 hPa sıcaklığı ({t850:.1f}°C) kar için yeterince soğuk değildi.")
+            if cloud is not None and cloud >= 70:
+                reasons.append(f"Yüksek bulut örtüsü (%{cloud:.0f}) gece radyasyonel soğumayı engellemiş olabilir.")
+            if not reasons:
+                reasons.append("Mevcut değerlerle net bir fiziksel sebep tespit edilemedi.")
+        elif predicted_phase == "Yağmur" and observed_phase in ("Kar", "Karla Karışık Yağmur"):
+            if wet_bulb is not None and wet_bulb <= 1.8:
+                reasons.append(
+                    f"Islak hazne sıcaklığı ({wet_bulb:.1f}°C) tahmin edilenden daha düşük gerçekleşmiş; "
+                    f"beklenenden fazla soğuma olmuş olabilir."
+                )
+            if not reasons:
+                reasons.append("Mevcut değerlerle net bir fiziksel sebep tespit edilemedi.")
+        else:
+            reasons.append(f"Tahmin '{predicted_phase}' iken gerçekte '{observed_phase}' gözlemlendi.")
+        diagnosis_note = " ".join(reasons)
+
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO phase_diagnosis_log
+            (timestamp_utc, location_key, predicted_phase, observed_phase, phase_match,
+             wet_bulb_c, temp_850hpa_c, freezing_level_m, surface_temp_c, cloud_cover_pct,
+             humidity_pct, diagnosis_note)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                "erhac",
+                predicted_phase,
+                observed_phase,
+                phase_match,
+                wet_bulb,
+                t850,
+                frz_level,
+                surf_temp,
+                cloud,
+                humidity,
+                diagnosis_note,
+            ),
+        )
+        conn.commit()
+        conn.close()
+        if diagnosis_note:
+            print(f"[Faz Teşhisi] UYUŞMAZLIK: tahmin={predicted_phase}, gerçek={observed_phase} | {diagnosis_note}")
+        else:
+            print(f"[Faz Teşhisi] Eşleşti: {predicted_phase}")
+    except Exception as error:
+        print(f"[Faz Teşhisi] Kayıt hatası: {error}")
+
 
 def run_hourly_logging():
     init_db()
@@ -305,6 +424,12 @@ def run_hourly_logging():
             print(f"Otomatik Eğitim ({success}): {message}")
         except Exception as error:
             print(f"Yeniden eğitim hatası: {error}")
+
+    # Erhaç için faz-doğruluk teşhisi (kar/yağmur/karla karışık tahmin hatalarını izler)
+    try:
+        run_phase_diagnosis()
+    except Exception as error:
+        print(f"Faz teşhisi genel hatası: {error}")
 
 
 if __name__ == "__main__":
