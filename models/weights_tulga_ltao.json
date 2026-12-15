@@ -3,50 +3,50 @@
   "location_display_name": "Malatya Tulga Havalimanı (LTAO)",
   "ground_truth_source": "mgm",
   "weights": [
-    0.316215,
-    -0.020249,
-    0.175517,
-    -0.02189,
-    0.918494,
+    0.315609,
+    -0.020234,
+    0.176037,
+    -0.023053,
+    0.918393,
     -0.000382,
-    2.278966,
-    -0.693634
+    2.278268,
+    -0.693511
   ],
-  "bias": -1.533539,
+  "bias": -1.533442,
   "mean": [
-    6.146771,
-    -6.1e-05,
-    0.43719,
-    2.892101,
+    6.147129,
+    -0.0001,
+    0.437052,
+    2.892594,
     0.0,
     0.0,
     0.0,
-    12.15283
+    12.154073
   ],
   "std": [
-    3.818698,
-    1.096805,
-    0.399652,
-    1.012719,
+    3.818723,
+    1.096974,
+    0.399629,
+    1.012476,
     1.0,
     1.0,
     1.0,
-    8.092329
+    8.092783
   ],
-  "optimal_threshold": 0.46,
-  "last_calibrated_timestamp": "2026-12-14 09:59",
-  "total_logs_trained": 52171,
+  "optimal_threshold": 0.45,
+  "last_calibrated_timestamp": "2026-12-15 06:10",
+  "total_logs_trained": 52161,
   "live_station_records": 18,
   "validation_metrics": {
-    "tn": 8063,
-    "fp": 141,
-    "fn": 204,
-    "tp": 376,
+    "tn": 8059,
+    "fp": 145,
+    "fn": 202,
+    "tp": 378,
     "brier": 0.0657,
-    "pod": 64.8,
-    "far": 27.3,
+    "pod": 65.2,
+    "far": 27.7,
     "csi": 0.521,
-    "threshold": 0.46
+    "threshold": 0.45
   },
   "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
 }
