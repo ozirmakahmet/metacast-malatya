@@ -48,7 +48,7 @@ def init_db():
         )
         """
     )
-    cursor.execute(
+        cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS user_feedback_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -61,6 +61,25 @@ def init_db():
             model_predicted_event TEXT,
             model_predicted_risk_pct REAL,
             note TEXT
+        )
+        """
+    )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS phase_diagnosis_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp_utc TEXT NOT NULL,
+            location_key TEXT NOT NULL,
+            predicted_phase TEXT,
+            observed_phase TEXT,
+            phase_match INTEGER,
+            wet_bulb_c REAL,
+            temp_850hpa_c REAL,
+            freezing_level_m REAL,
+            surface_temp_c REAL,
+            cloud_cover_pct REAL,
+            humidity_pct REAL,
+            diagnosis_note TEXT
         )
         """
     )
