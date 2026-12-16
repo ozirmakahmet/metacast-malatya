@@ -3933,7 +3933,7 @@ else:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                        datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M:%S"),
                         dist_tag,
                         active_location_name,
                         float(dist_lat),
