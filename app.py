@@ -4692,11 +4692,35 @@ else:
         current_c = float(cloud_cover.iloc[cur_idx_radar])
         upcoming_p = any(p > 0.05 for p in api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else False
     
-        rv_echo = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon))
+                rv_echo = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon))
         if rv_echo.get("status") == "echo_detected":
             st.info(f"📡 **RainViewer Gerçek Radar Tespiti:** {rv_echo['summary']} (Kapsama oranı: %{rv_echo.get('echo_area_percent', 0)})")
         elif rv_echo.get("status") in ("no_coverage", "insufficient_coverage"):
             st.caption(f"ℹ️ {rv_echo['summary']}")
+
+        if rv_echo.get("status") == "echo_detected":
+            nowcast = analyze_radar_nowcast(float(dist_lat), float(dist_lon))
+            if nowcast.get("status") == "ok":
+                conf_color = {"yüksek": "#22c55e", "orta": "#f59e0b", "düşük": "#94a3b8"}.get(nowcast["confidence"], "#94a3b8")
+                nc1, nc2, nc3, nc4 = st.columns(4)
+                nc1.metric("💨 Hareket Hızı", f"{nowcast['speed_kmh']:.1f} km/s", delta=nowcast["direction_name"])
+                nc2.metric("⏱️ Güvenilir Ufuk", f"~{nowcast['horizon_min']} dk")
+                nc3.metric("📊 Şiddet Değişimi", f"%{nowcast['dbz_change_pct']:+.0f}")
+                nc4.metric("🎯 Güven Seviyesi", nowcast["confidence"].capitalize())
+                st.markdown(
+                    f"""
+                    <div class="benchmark-box" style="border-left: 4px solid {conf_color}; margin-top: 4px;">
+                        <strong style="color: {conf_color};">🧭 Nowcasting (Kısa Vadeli Hareket) Analizi</strong>
+                        <div style="font-size: 0.86rem; color: #cbd5e1; margin-top: 6px;">{nowcast['summary']}</div>
+                        <div style="font-size: 0.74rem; color: #78909c; margin-top: 4px;">
+                            {nowcast['frames_used']} ardışık radar karesi analiz edildi • en son kare {nowcast['frame_age_min']:.0f} dk önce üretildi
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+            elif nowcast.get("status") == "insufficient_frames":
+                st.caption(f"ℹ️ {nowcast['summary']}")
 
         has_active_radar_echo = bool(rv_echo.get("active")) or (current_p > 0.05) or upcoming_p
     
