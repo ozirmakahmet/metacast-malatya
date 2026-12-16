@@ -4692,7 +4692,7 @@ else:
         current_c = float(cloud_cover.iloc[cur_idx_radar])
         upcoming_p = any(p > 0.05 for p in api_hourly_precips[:4]) if len(api_hourly_precips) >= 4 else False
     
-                rv_echo = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon))
+        rv_echo = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon))
         if rv_echo.get("status") == "echo_detected":
             st.info(f"📡 **RainViewer Gerçek Radar Tespiti:** {rv_echo['summary']} (Kapsama oranı: %{rv_echo.get('echo_area_percent', 0)})")
         elif rv_echo.get("status") in ("no_coverage", "insufficient_coverage"):
