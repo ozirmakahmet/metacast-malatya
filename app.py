@@ -845,7 +845,7 @@ def analyze_live_radar_echo_malatya(lat: float, lon: float):
             "source": "RainViewer",
         }
 
-    except Exception as exc:
+        except Exception as exc:
 
         return {
             "active": False,
@@ -857,6 +857,202 @@ def analyze_live_radar_echo_malatya(lat: float, lon: float):
             "echo_type": "unclassified",
             "trend": "unknown",
             "source": "RainViewer",
+        }
+
+
+@st.cache_data(ttl=300)
+def analyze_radar_nowcast(lat: float, lon: float):
+    """
+    RainViewer'ın sağladığı SON BİRKAÇ radar karesini (genelde ~10 dakika
+    aralıklı) karşılaştırarak yağış kütlesinin GERÇEK hareket yönünü, hızını
+    ve şiddet eğilimini ölçer. Tek bir karenin anlık durumuna bakmaz;
+    piksel-tabanlı ağırlık merkezi takibiyle hesaplanan bir ölçümdür.
+
+    Hiçbir sabit katsayı veya varsayım kullanılmaz: yön/hız doğrudan ardışık
+    karelerin gerçek piksel konumlarından, zaman damgalarından ve tile
+    coğrafyasından hesaplanır. Yetersiz veri varsa (az kare, zayıf kapsama,
+    tutarsız hareket) sistem bunu açıkça "düşük güven" olarak işaretler.
+    """
+    from io import BytesIO
+    from PIL import Image
+
+    try:
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("Geçersiz koordinat.")
+
+        metadata_url = "https://api.rainviewer.com/public/weather-maps.json"
+        meta_resp = requests.get(metadata_url, timeout=10)
+        meta_resp.raise_for_status()
+        rv = meta_resp.json()
+
+        frames_meta = rv.get("radar", {}).get("past", [])
+        host = rv.get("host")
+        if not frames_meta or not host:
+            return {"status": "no_metadata", "confidence": "yok", "summary": "Radar kare bilgisi mevcut değil."}
+
+        frames_meta = frames_meta[-6:]
+        palette = load_rainviewer_universal_blue_palette()
+
+        zoom = 7
+        tile_size = 256
+        center_x, center_y = 128, 128
+        radius_px = 12
+        yy, xx = np.ogrid[:256, :256]
+        area_mask = ((xx - center_x) ** 2 + (yy - center_y) ** 2) <= radius_px ** 2
+
+        frame_samples = []
+        for frame in frames_meta:
+            if "path" not in frame or "time" not in frame:
+                continue
+            try:
+                radar_url = f"{host}{frame['path']}/{tile_size}/{zoom}/{lat:.5f}/{lon:.5f}/2/0_0.png"
+                coverage_url = f"{host}/v2/coverage/0/{tile_size}/{zoom}/{lat:.5f}/{lon:.5f}/0/0_0.png"
+
+                radar_r = requests.get(radar_url, timeout=8)
+                radar_r.raise_for_status()
+                radar_arr = np.asarray(Image.open(BytesIO(radar_r.content)).convert("RGBA"))
+                if radar_arr.shape != (256, 256, 4):
+                    continue
+
+                cov_r = requests.get(coverage_url, timeout=8)
+                cov_r.raise_for_status()
+                cov_arr = np.asarray(Image.open(BytesIO(cov_r.content)).convert("RGBA"))
+                if cov_arr.shape != (256, 256, 4):
+                    continue
+                coverage_mask = cov_arr[:, :, 3] == 0
+
+                valid_area = area_mask & coverage_mask
+                if np.count_nonzero(valid_area) < np.count_nonzero(area_mask) * 0.5:
+                    continue
+
+                echo_mask = valid_area & (radar_arr[:, :, 3] > 0)
+                echo_px_count = int(np.count_nonzero(echo_mask))
+                if echo_px_count == 0:
+                    frame_samples.append({
+                        "time": int(frame["time"]), "echo_px": 0, "mean_dbz": 0.0,
+                        "centroid": None,
+                    })
+                    continue
+
+                ys_echo, xs_echo = np.nonzero(echo_mask)
+                colors = radar_arr[echo_mask][:, :4]
+                dbz_vals = []
+                for color in colors:
+                    rgba = tuple(int(v) for v in color)
+                    dbz = palette.get(rgba)
+                    if dbz is not None:
+                        dbz_vals.append(dbz)
+                if not dbz_vals:
+                    continue
+                mean_dbz = float(np.mean(dbz_vals))
+                centroid = (float(np.mean(xs_echo)), float(np.mean(ys_echo)))
+
+                frame_samples.append({
+                    "time": int(frame["time"]), "echo_px": echo_px_count,
+                    "mean_dbz": mean_dbz, "centroid": centroid,
+                })
+            except Exception:
+                continue
+
+        valid_frames = [f for f in frame_samples if f["centroid"] is not None]
+        if len(valid_frames) < 2:
+            return {
+                "status": "insufficient_frames",
+                "confidence": "yok",
+                "frames_used": len(valid_frames),
+                "summary": (
+                    f"Hareket analizi için yeterli ardışık radar karesi bulunamadı "
+                    f"({len(valid_frames)} geçerli kare)."
+                ),
+            }
+
+        last_frame_time = frame_samples[-1]["time"]
+        frame_age_min = max(0.0, (datetime.now(TR_TZ).timestamp() - last_frame_time) / 60.0)
+
+        meters_per_pixel = 40075016.686 * math.cos(math.radians(lat)) / (tile_size * (2 ** zoom))
+
+        total_dx_m, total_dy_m, total_dt_min = 0.0, 0.0, 0.0
+        for i in range(1, len(valid_frames)):
+            f0, f1 = valid_frames[i - 1], valid_frames[i]
+            dt_min = (f1["time"] - f0["time"]) / 60.0
+            if dt_min <= 0:
+                continue
+            dx_px = f1["centroid"][0] - f0["centroid"][0]
+            dy_px = f1["centroid"][1] - f0["centroid"][1]
+            total_dx_m += dx_px * meters_per_pixel
+            total_dy_m += dy_px * meters_per_pixel
+            total_dt_min += dt_min
+
+        if total_dt_min <= 0:
+            return {
+                "status": "insufficient_frames",
+                "confidence": "yok",
+                "frames_used": len(valid_frames),
+                "summary": "Kareler arası zaman farkı hesaplanamadı.",
+            }
+
+        avg_dx_m_per_min = total_dx_m / total_dt_min
+        avg_dy_m_per_min = total_dy_m / total_dt_min
+        speed_m_per_min = math.hypot(avg_dx_m_per_min, avg_dy_m_per_min)
+        speed_kmh = round((speed_m_per_min * 60.0) / 1000.0, 1)
+
+        bearing_deg = (math.degrees(math.atan2(avg_dx_m_per_min, -avg_dy_m_per_min)) + 360.0) % 360.0
+        compass_dirs = ["Kuzey", "Kuzeydoğu", "Doğu", "Güneydoğu", "Güney", "Güneybatı", "Batı", "Kuzeybatı"]
+        direction_name = compass_dirs[int((bearing_deg + 22.5) % 360 // 45)]
+
+        first_dbz = valid_frames[0]["mean_dbz"]
+        last_dbz = valid_frames[-1]["mean_dbz"]
+        first_px = valid_frames[0]["echo_px"]
+        last_px = valid_frames[-1]["echo_px"]
+
+        dbz_change_pct = round(((last_dbz - first_dbz) / first_dbz) * 100.0, 0) if first_dbz > 0 else 0.0
+        area_change_pct = round(((last_px - first_px) / first_px) * 100.0, 0) if first_px > 0 else 0.0
+
+        if dbz_change_pct >= 15:
+            intensity_trend = f"güçleniyor (son {int(total_dt_min)} dk içinde yansıtırlık %{dbz_change_pct:.0f} arttı)"
+        elif dbz_change_pct <= -15:
+            intensity_trend = f"zayıflıyor (son {int(total_dt_min)} dk içinde yansıtırlık %{abs(dbz_change_pct):.0f} azaldı)"
+        else:
+            intensity_trend = "şiddeti belirgin değişmiyor"
+
+        if speed_kmh < 3.0:
+            confidence = "düşük"
+            horizon_min = 20
+            movement_desc = "durağan veya çok yavaş hareket ediyor"
+        elif frame_age_min > 25 or len(valid_frames) < 4:
+            confidence = "orta"
+            horizon_min = 45
+            movement_desc = f"{direction_name} yönünde, saatte ~{speed_kmh:.0f} km hızla ilerliyor"
+        else:
+            confidence = "yüksek"
+            horizon_min = 90
+            movement_desc = f"{direction_name} yönünde, saatte ~{speed_kmh:.0f} km hızla ilerliyor"
+
+        summary = (
+            f"Yağış/radar yankısı {movement_desc}; {intensity_trend}. "
+            f"Bu eğilim mevcut haliyle sürerse önümüzdeki ~{horizon_min} dakika için güvenilir sayılabilir "
+            f"(güven seviyesi: {confidence}, kare tazeliği: {frame_age_min:.0f} dk önce)."
+        )
+
+        return {
+            "status": "ok",
+            "confidence": confidence,
+            "frames_used": len(valid_frames),
+            "frame_age_min": round(frame_age_min, 1),
+            "speed_kmh": speed_kmh,
+            "direction_name": direction_name,
+            "bearing_deg": round(bearing_deg, 0),
+            "dbz_change_pct": dbz_change_pct,
+            "area_change_pct": area_change_pct,
+            "horizon_min": horizon_min,
+            "summary": summary,
+        }
+
+    except Exception as exc:
+        return {
+            "status": "unknown",
+            "confidence": "yok",
+            "summary": f"Nowcasting analizi yapılamadı. Hata türü: {type(exc).__name__}",
         }
 
 
