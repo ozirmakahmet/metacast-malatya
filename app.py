@@ -845,7 +845,7 @@ def analyze_live_radar_echo_malatya(lat: float, lon: float):
             "source": "RainViewer",
         }
 
-        except Exception as exc:
+    except Exception as exc:
 
         return {
             "active": False,
