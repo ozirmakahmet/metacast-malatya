@@ -851,8 +851,8 @@ def analyze_live_radar_echo_malatya(lat: float, lon: float):
             "active": False,
             "status": "unknown",
             "summary": (
-                "Radar analizi yapılamadı. "
-                f"Hata türü: {type(exc).__name__}"
+            "Radar analizi yapılamadı. "
+            f"Hata türü: {type(exc).__name__}"
             ),
             "echo_type": "unclassified",
             "trend": "unknown",
