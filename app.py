@@ -1863,7 +1863,7 @@ def fetch_ltat_24h_metar_history():
 
 
 @st.cache_data(ttl=1200)
-def get_malatya_full_7day_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ):
+def get_malatya_full_7day_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ, location_tag="merkez"):
     url = (
         f"https://api.open-meteo.com/v1/forecast?"
         f"latitude={lat}&longitude={lon}&"
@@ -1871,15 +1871,31 @@ def get_malatya_full_7day_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ):
         f"daily=sunrise,sunset,temperature_2m_max,temperature_2m_min,precipitation_probability_max&"
         f"timezone=Europe%2FIstanbul&forecast_days=7"
     )
+    os.makedirs("data", exist_ok=True)
+    cache_path = f"data/last_7day_forecast_{location_tag}.json"
+
     try:
-        r = requests.get(url, timeout=7)
+        r = requests.get(url, timeout=12)
         if r.status_code == 200:
             data = r.json()
-            return data.get("daily", {}), data.get("hourly", {})
+            daily_data = data.get("daily", {})
+            hourly_data = data.get("hourly", {})
+            if hourly_data.get("time"):
+                with open(cache_path, "w", encoding="utf-8") as f:
+                    json.dump({"daily": daily_data, "hourly": hourly_data}, f)
+                return daily_data, hourly_data
     except Exception:
         pass
-    return {}, {}
 
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            return cached.get("daily", {}), cached.get("hourly", {})
+        except Exception:
+            pass
+
+    return {}, {}
 # ==============================================================================
 # 🎛️ SADELEŞTİRİLMİŞ SOL MENÜ (SIDEBAR)
 # ==============================================================================
@@ -3399,7 +3415,7 @@ else:
 
     with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
         df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
-    daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon)
+    daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon, dist_tag)
 
     if df_raw is None or df_raw.empty or "time" not in df_raw.columns:
         st.error("Meteorolojik tahmin verisi alınamadı ve yerel önbellek bulunamadı.")
