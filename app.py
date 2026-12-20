@@ -3921,35 +3921,60 @@ else:
         with fb_col2:
             feedback_submitted = st.button("Gönder", use_container_width=True, key="user_feedback_submit")
 
-        if feedback_submitted:
+                if feedback_submitted:
             try:
-                fb_conn = sqlite3.connect("data/metacast_logs.db")
-                fb_cursor = fb_conn.cursor()
-                fb_cursor.execute(
-                    """
-                    INSERT INTO user_feedback_events
-                    (submitted_at_utc, location_key, location_display_name, lat, lon,
-                     reported_event, model_predicted_event, model_predicted_risk_pct, note)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M:%S"),
-                        dist_tag,
-                        active_location_name,
-                        float(dist_lat),
-                        float(dist_lon),
-                        selected_feedback,
-                        df["precip_type"].iloc[cur_idx] if "precip_type" in df.columns and len(df) > cur_idx else None,
-                        float(risk_score) if isinstance(risk_score, (int, float)) else None,
-                        None,
-                    ),
-                )
-                fb_conn.commit()
-                fb_conn.close()
-                st.success("Teşekkürler! Geri bildiriminiz kaydedildi.")
+                import base64 as _b64
+
+                github_token = st.secrets.get("GITHUB_TOKEN", None)
+                if not github_token:
+                    raise RuntimeError("GITHUB_TOKEN tanımlı değil (Streamlit Secrets kontrol edin).")
+
+                repo = "ozirmakahmet/metacast-malatya"
+                file_path = "data/user_feedback.jsonl"
+                api_url = f"https://api.github.com/repos/{repo}/contents/{file_path}"
+                headers = {
+                    "Authorization": f"Bearer {github_token}",
+                    "Accept": "application/vnd.github+json",
+                }
+
+                new_entry = {
+                    "submitted_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+                    "location_key": dist_tag,
+                    "location_display_name": active_location_name,
+                    "lat": float(dist_lat),
+                    "lon": float(dist_lon),
+                    "reported_event": selected_feedback,
+                    "model_predicted_event": df["precip_type"].iloc[cur_idx] if "precip_type" in df.columns and len(df) > cur_idx else None,
+                    "model_predicted_risk_pct": float(risk_score) if isinstance(risk_score, (int, float)) else None,
+                }
+                new_line = json.dumps(new_entry, ensure_ascii=False)
+
+                get_resp = requests.get(api_url, headers=headers, timeout=10)
+                if get_resp.status_code == 200:
+                    file_info = get_resp.json()
+                    current_content = _b64.b64decode(file_info["content"]).decode("utf-8")
+                    updated_content = current_content.rstrip("\n") + "\n" + new_line + "\n"
+                    sha = file_info["sha"]
+                elif get_resp.status_code == 404:
+                    updated_content = new_line + "\n"
+                    sha = None
+                else:
+                    raise RuntimeError(f"GitHub dosya okuma hatası: {get_resp.status_code}")
+
+                put_payload = {
+                    "message": f"Kullanıcı geri bildirimi: {selected_feedback} ({active_location_name})",
+                    "content": _b64.b64encode(updated_content.encode("utf-8")).decode("utf-8"),
+                }
+                if sha:
+                    put_payload["sha"] = sha
+
+                put_resp = requests.put(api_url, headers=headers, json=put_payload, timeout=10)
+                if put_resp.status_code in (200, 201):
+                    st.success("Teşekkürler! Geri bildiriminiz kalıcı olarak kaydedildi.")
+                else:
+                    st.warning(f"Geri bildirim kaydedilemedi (GitHub yanıtı: {put_resp.status_code}).")
             except Exception as fb_error:
                 st.warning(f"Geri bildirim kaydedilemedi: {fb_error}")
-
     base_temp_day = temp.copy()
     base_precip_day = precip.copy()
 
