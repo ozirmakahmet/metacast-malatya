@@ -3918,10 +3918,10 @@ else:
                 key="user_feedback_select",
                 label_visibility="collapsed",
             )
-        with fb_col2:
+                with fb_col2:
             feedback_submitted = st.button("Gönder", use_container_width=True, key="user_feedback_submit")
 
-                if feedback_submitted:
+        if feedback_submitted:
             try:
                 import base64 as _b64
 
