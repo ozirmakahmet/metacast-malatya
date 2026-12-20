@@ -3910,7 +3910,7 @@ else:
             "🌫️ Sis",
             "💨 Kuvvetli Rüzgâr",
         ]
-                fb_col1, fb_col2 = st.columns([3, 1])
+        fb_col1, fb_col2 = st.columns([3, 1])
         with fb_col1:
             selected_feedback = st.selectbox(
                 "Seçiminiz:",
