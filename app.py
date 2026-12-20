@@ -3910,7 +3910,7 @@ else:
             "🌫️ Sis",
             "💨 Kuvvetli Rüzgâr",
         ]
-        fb_col1, fb_col2 = st.columns([3, 1])
+                fb_col1, fb_col2 = st.columns([3, 1])
         with fb_col1:
             selected_feedback = st.selectbox(
                 "Seçiminiz:",
@@ -3918,7 +3918,7 @@ else:
                 key="user_feedback_select",
                 label_visibility="collapsed",
             )
-         with fb_col2:
+        with fb_col2:
             feedback_submitted = st.button("Gönder", use_container_width=True, key="user_feedback_submit")
 
         if feedback_submitted:
