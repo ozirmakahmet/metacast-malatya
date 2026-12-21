@@ -3,50 +3,50 @@
   "location_display_name": "Akçadağ (Sultansuyu Tigem)",
   "ground_truth_source": "mgm",
   "weights": [
-    0.160393,
-    -2.5e-05,
-    0.112288,
-    -0.102646,
-    0.85421,
-    -0.000137,
-    2.194593,
-    -0.764242
+    0.157283,
+    0.000177,
+    0.108926,
+    -0.106082,
+    0.851696,
+    -0.000135,
+    2.197074,
+    -0.764132
   ],
-  "bias": -1.551217,
+  "bias": -1.551155,
   "mean": [
-    6.34417,
-    0.000613,
-    0.455107,
-    2.67401,
+    6.341296,
+    0.000615,
+    0.454814,
+    2.673335,
     0.0,
     0.0,
     0.0,
-    12.151786
+    12.145509
   ],
   "std": [
-    4.048631,
-    1.128197,
-    0.426636,
-    1.006867,
+    4.04844,
+    1.12788,
+    0.426596,
+    1.007024,
     1.0,
     1.0,
     1.0,
-    8.111268
+    8.111099
   ],
-  "optimal_threshold": 0.47,
-  "last_calibrated_timestamp": "2026-12-21 05:03",
-  "total_logs_trained": 52325,
-  "live_station_records": 38,
+  "optimal_threshold": 0.46,
+  "last_calibrated_timestamp": "2026-12-21 11:32",
+  "total_logs_trained": 52368,
+  "live_station_records": 45,
   "validation_metrics": {
-    "tn": 7994,
-    "fp": 152,
+    "tn": 7992,
+    "fp": 154,
     "fn": 254,
     "tp": 384,
     "brier": 0.0714,
     "pod": 60.2,
-    "far": 28.4,
-    "csi": 0.486,
-    "threshold": 0.47
+    "far": 28.6,
+    "csi": 0.485,
+    "threshold": 0.46
   },
   "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
 }
