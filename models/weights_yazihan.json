@@ -3,50 +3,50 @@
   "location_display_name": "Yazıhan",
   "ground_truth_source": "mgm",
   "weights": [
-    0.348165,
-    -0.033585,
-    0.124328,
-    -0.093358,
-    0.682379,
+    0.349811,
+    -0.034982,
+    0.122092,
+    -0.085774,
+    0.684871,
     0.0,
-    2.326848,
-    -0.607428
+    2.3291,
+    -0.604243
   ],
-  "bias": -1.37688,
+  "bias": -1.375122,
   "mean": [
-    7.576137,
-    0.000565,
-    0.105805,
-    2.643676,
+    7.577486,
+    0.000563,
+    0.105835,
+    2.64446,
     0.0,
     0.0,
     0.0,
-    12.409792
+    12.415422
   ],
   "std": [
-    5.309052,
-    1.10521,
-    0.216494,
-    1.0213,
+    5.310051,
+    1.105452,
+    0.216537,
+    1.021475,
     1.0,
     1.0,
     1.0,
-    8.008405
+    8.00645
   ],
-  "optimal_threshold": 0.47,
-  "last_calibrated_timestamp": "2026-12-21 21:58",
-  "total_logs_trained": 52379,
-  "live_station_records": 46,
+  "optimal_threshold": 0.48,
+  "last_calibrated_timestamp": "2026-12-22 04:35",
+  "total_logs_trained": 52354,
+  "live_station_records": 43,
   "validation_metrics": {
-    "tn": 7819,
-    "fp": 172,
+    "tn": 7827,
+    "fp": 164,
     "fn": 352,
     "tp": 441,
-    "brier": 0.0816,
+    "brier": 0.0814,
     "pod": 55.6,
-    "far": 28.1,
-    "csi": 0.457,
-    "threshold": 0.47
+    "far": 27.1,
+    "csi": 0.461,
+    "threshold": 0.48
   },
   "season_profile": "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
 }
