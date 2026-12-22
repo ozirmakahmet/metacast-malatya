@@ -1565,17 +1565,7 @@ def log_validation_entry(
             ),
         )
         conn.commit()
-
-        cursor.execute("SELECT COUNT(*) FROM validation_logs WHERE obs_gust IS NOT NULL")
-        total_count = cursor.fetchone()[0]
         conn.close()
-
-        if total_count > 0 and total_count % 50 == 0:
-            try:
-                from src.train import retrain_from_logs
-                retrain_from_logs(min_new_records=50)
-            except Exception:
-                pass
     except Exception:
         pass
 
@@ -2253,7 +2243,8 @@ if mode == "Model Kıyaslama Arenası":
         if hk_all in ltat_24h_hist:
             m_rec = ltat_24h_hist[hk_all]
             o_t_all, o_g_all = m_rec.get("temp"), m_rec.get("gust")
-            o_pr_all, o_p_all = m_rec.get("precip"), m_rec.get("pressure")
+            o_pr_all = m_rec.get("precip")
+            o_p_all = qnh_to_station_hpa(m_rec.get("pres"), 950.0 if is_merkez_arena else 862.0)
         elif hk_all in past_logs_dict:
             o_t_all = past_logs_dict[hk_all].get("temp")
             o_g_all = past_logs_dict[hk_all].get("gust")
@@ -2504,7 +2495,7 @@ if mode == "Model Kıyaslama Arenası":
             else:
                 act_g, act_t = raw_g, raw_t
             act_pr = h_obs["precip"]
-            act_p = h_obs["pres"]
+            act_p = qnh_to_station_hpa(h_obs["pres"], 950.0 if is_merkez_arena else 862.0)
         elif dt_hour_str in past_logs_dict:
             raw_log_g = past_logs_dict[dt_hour_str]["gust"]
             raw_log_t = past_logs_dict[dt_hour_str]["temp"]
@@ -2756,8 +2747,16 @@ if mode == "Akademik Doğrulama Modu":
 
     with col_chart:
         st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>⚖️ Eğitilmiş Model Katsayıları (metacast_weights.json)</div>", unsafe_allow_html=True)
-        st.markdown("### 🎯 MetaCast Bağımsız Gerçeklik Karnesi (Tüm Kayıtlar)")
-        st.caption("Diğer sayısal modellerden (ECMWF/GFS/ICON) bağımsız olarak, veritabanındaki tüm gerçek gözlemlerle MetaCast'in kendi tahminlerinin birebir karşılaştırmasıdır.")
+        feat_names = ["Taban Rüzgâr", "Basınç ΔP", "Beydağları Blokaj", "Hamle Oranı", "Kar Fazı", "Konvektif Dolu", "Zirai Don", "Çiy Açığı"][:len(weights)]
+        w_vals = [round(float(x), 3) for x in weights]
+        bar_cols = ["#ff5252" if v >= 0 else "#00e676" for v in w_vals]
+        fig_perf = go.Figure([go.Bar(x=feat_names, y=w_vals, marker_color=bar_cols, text=w_vals, textposition="auto")])
+        fig_perf.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)")
+        st.plotly_chart(fig_perf, use_container_width=True)
+
+    st.markdown("---")
+    st.markdown("### 🎯 MetaCast Bağımsız Gerçeklik Karnesi (Tüm Kayıtlar)")
+    st.caption("Diğer sayısal modellerden (ECMWF/GFS/ICON) bağımsız olarak, veritabanındaki tüm gerçek gözlemlerle MetaCast'in kendi tahminlerinin birebir karşılaştırmasıdır.")
 
     try:
         conn_mc = sqlite3.connect("data/metacast_logs.db")
@@ -2890,13 +2889,6 @@ if mode == "Akademik Doğrulama Modu":
         st.info(f"Veritabanında toplam {len(df_mc_all)} kayıt var; risk tahmini sütunu eşleşmedi ({', '.join(mc_cols)}).")
 
     st.markdown("---")
-    feat_names = ["Taban Rüzgâr", "Basınç ΔP", "Beydağları Blokaj", "Hamle Oranı", "Kar Fazı", "Konvektif Dolu", "Zirai Don", "Çiy Açığı"][:len(weights)]
-    w_vals = [round(float(x), 3) for x in weights]
-    bar_cols = ["#ff5252" if v >= 0 else "#00e676" for v in w_vals]
-    fig_perf = go.Figure([go.Bar(x=feat_names, y=w_vals, marker_color=bar_cols, text=w_vals, textposition="auto")])
-    fig_perf.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)")
-    st.plotly_chart(fig_perf, use_container_width=True)
-
     st.markdown("##### 🔬 Aktif Fiziksel ve İstatistiksel Katman Özeti")
     param_data = [
         {"Katman": "🌡️ Termal Kalibrasyon", "Yöntem": "Hipsometrik Lapse Rate (0.0065 °C/m) + Radyasyonel Soğuma + LTAT AR(1) Hata Düzeltme", "Veri Kaynağı": "Open-Meteo NWP + NOAA LTAT METAR"},
@@ -3893,12 +3885,11 @@ else:
         )
         st.caption("❄️ Zirai Don Aktif" if is_radiation_frost_danger else "Koridor & Faz Normal")
 
-        with st.expander("🗳️ Şu an bulunduğunuz yerde ne yaşanıyor? (Tahminimizi iyileştirmemize yardımcı olun)", expanded=False):
-            st.caption(
-                "Bu, tamamen gönüllü bir geri bildirimdir. Verdiğiniz yanıt, modelin "
-                "gelecekteki tahminlerini gerçek gözlemlerle karşılaştırıp öğrenmesi için kullanılır."
-            )
-
+    with st.expander("🗳️ Şu an bulunduğunuz yerde ne yaşanıyor? (Tahminimizi iyileştirmemize yardımcı olun)", expanded=False):
+        st.caption(
+            "Bu, tamamen gönüllü bir geri bildirimdir. Verdiğiniz yanıt, modelin "
+            "gelecekteki tahminlerini gerçek gözlemlerle karşılaştırıp öğrenmesi için kullanılır."
+        )
 
         feedback_options = [
             "☀️ Açık / Kuru",
@@ -3922,57 +3913,67 @@ else:
             feedback_submitted = st.button("Gönder", use_container_width=True, key="user_feedback_submit")
 
         if feedback_submitted:
+            new_entry = {
+                "submitted_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+                "location_key": dist_tag,
+                "location_display_name": active_location_name,
+                "lat": float(dist_lat),
+                "lon": float(dist_lon),
+                "reported_event": selected_feedback,
+                "model_predicted_event": df["precip_type"].iloc[cur_idx] if "precip_type" in df.columns and len(df) > cur_idx else None,
+                "model_predicted_risk_pct": float(risk_score) if isinstance(risk_score, (int, float)) else None,
+            }
+            new_line = json.dumps(new_entry, ensure_ascii=False)
+            file_path = "data/user_feedback.jsonl"
+
             try:
                 import base64 as _b64
 
-                github_token = st.secrets.get("GITHUB_TOKEN", None)
-                if not github_token:
-                    raise RuntimeError("GITHUB_TOKEN tanımlı değil (Streamlit Secrets kontrol edin).")
+                try:
+                    github_token = st.secrets.get("GITHUB_TOKEN", None)
+                except Exception:
+                    github_token = None
 
-                repo = "ozirmakahmet/metacast-malatya"
-                file_path = "data/user_feedback.jsonl"
-                api_url = f"https://api.github.com/repos/{repo}/contents/{file_path}"
-                headers = {
-                    "Authorization": f"Bearer {github_token}",
-                    "Accept": "application/vnd.github+json",
-                }
+                if github_token:
+                    repo = "ozirmakahmet/metacast-malatya"
+                    api_url = f"https://api.github.com/repos/{repo}/contents/{file_path}"
+                    headers = {
+                        "Authorization": f"Bearer {github_token}",
+                        "Accept": "application/vnd.github+json",
+                    }
 
-                new_entry = {
-                    "submitted_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M:%S"),
-                    "location_key": dist_tag,
-                    "location_display_name": active_location_name,
-                    "lat": float(dist_lat),
-                    "lon": float(dist_lon),
-                    "reported_event": selected_feedback,
-                    "model_predicted_event": df["precip_type"].iloc[cur_idx] if "precip_type" in df.columns and len(df) > cur_idx else None,
-                    "model_predicted_risk_pct": float(risk_score) if isinstance(risk_score, (int, float)) else None,
-                }
-                new_line = json.dumps(new_entry, ensure_ascii=False)
+                    get_resp = requests.get(api_url, headers=headers, timeout=10)
+                    if get_resp.status_code == 200:
+                        file_info = get_resp.json()
+                        current_content = _b64.b64decode(file_info["content"]).decode("utf-8")
+                        updated_content = current_content.rstrip("\n") + "\n" + new_line + "\n"
+                        sha = file_info["sha"]
+                    elif get_resp.status_code == 404:
+                        updated_content = new_line + "\n"
+                        sha = None
+                    else:
+                        raise RuntimeError(f"GitHub dosya okuma hatası: {get_resp.status_code}")
 
-                get_resp = requests.get(api_url, headers=headers, timeout=10)
-                if get_resp.status_code == 200:
-                    file_info = get_resp.json()
-                    current_content = _b64.b64decode(file_info["content"]).decode("utf-8")
-                    updated_content = current_content.rstrip("\n") + "\n" + new_line + "\n"
-                    sha = file_info["sha"]
-                elif get_resp.status_code == 404:
-                    updated_content = new_line + "\n"
-                    sha = None
+                    put_payload = {
+                        "message": f"Kullanıcı geri bildirimi: {selected_feedback} ({active_location_name})",
+                        "content": _b64.b64encode(updated_content.encode("utf-8")).decode("utf-8"),
+                    }
+                    if sha:
+                        put_payload["sha"] = sha
+
+                    put_resp = requests.put(api_url, headers=headers, json=put_payload, timeout=10)
+                    if put_resp.status_code not in (200, 201):
+                        raise RuntimeError(f"GitHub yazma yanıtı: {put_resp.status_code}")
+
+                    os.makedirs("data", exist_ok=True)
+                    with open(file_path, "a", encoding="utf-8") as f_local:
+                        f_local.write(new_line + "\n")
+                    st.success("Teşekkürler! Geri bildiriminiz kalıcı olarak GitHub arşivine kaydedildi.")
                 else:
-                    raise RuntimeError(f"GitHub dosya okuma hatası: {get_resp.status_code}")
-
-                put_payload = {
-                    "message": f"Kullanıcı geri bildirimi: {selected_feedback} ({active_location_name})",
-                    "content": _b64.b64encode(updated_content.encode("utf-8")).decode("utf-8"),
-                }
-                if sha:
-                    put_payload["sha"] = sha
-
-                put_resp = requests.put(api_url, headers=headers, json=put_payload, timeout=10)
-                if put_resp.status_code in (200, 201):
-                    st.success("Teşekkürler! Geri bildiriminiz kalıcı olarak kaydedildi.")
-                else:
-                    st.warning(f"Geri bildirim kaydedilemedi (GitHub yanıtı: {put_resp.status_code}).")
+                    os.makedirs("data", exist_ok=True)
+                    with open(file_path, "a", encoding="utf-8") as f_local:
+                        f_local.write(new_line + "\n")
+                    st.info("Geri bildiriminiz yerel `data/user_feedback.jsonl` dosyasına kaydedildi (GitHub kalıcılığı için Streamlit Secrets içinde `GITHUB_TOKEN` tanımlı olmalıdır).")
             except Exception as fb_error:
                 st.warning(f"Geri bildirim kaydedilemedi: {fb_error}")
     base_temp_day = temp.copy()
@@ -4403,20 +4404,38 @@ else:
                     api_hourly_precips[idx_night], api_hourly_temps[idx_night],
                     api_hourly_capes[idx_night], is_day=False
                 )
-                t_max_v = int(round(max(api_hourly_temps[s_h:e_h])))
-                t_min_v = int(round(min(api_hourly_temps[s_h:e_h])))
+                t_max_disp = f"{int(round(max(api_hourly_temps[s_h:e_h])))}°"
+                t_min_disp = f"{int(round(min(api_hourly_temps[s_h:e_h])))}°"
                 pop_max_v = int(max(api_hourly_pops[s_h:e_h]))
+                pop_badge = f"💧 %{pop_max_v}" if pop_max_v >= 15 else "☀️ Kuru"
+                pop_badge_color = "#38bdf8" if pop_max_v >= 15 else "#94a3b8"
             else:
-                day_icon, day_desc, night_icon = "🌤️", "Az Bulutlu", "🌙"
-                t_max_v, t_min_v, pop_max_v = 16, 4, 0
+                df_fb_day = df_raw[df_raw["time"].dt.date == card_date]
+                fb_t_col = next((c for c in ("temperature_2m_ecmwf_ifs", "temperature_2m") if c in df_fb_day.columns), None)
+                fb_p_col = next((c for c in ("precipitation_ecmwf_ifs", "precipitation") if c in df_fb_day.columns), None)
+                fb_c_col = next((c for c in ("cloud_cover_ecmwf_ifs", "cloud_cover") if c in df_fb_day.columns), None)
+                if not df_fb_day.empty and fb_t_col is not None and df_fb_day[fb_t_col].notna().any():
+                    fb_temps = df_fb_day[fb_t_col].dropna().astype(float)
+                    fb_prec = df_fb_day[fb_p_col].fillna(0.0).astype(float) if fb_p_col else pd.Series(0.0, index=df_fb_day.index)
+                    fb_cld = float(df_fb_day[fb_c_col].fillna(30.0).mean()) if fb_c_col else 30.0
+                    day_icon, day_desc = get_accurate_weather_display(0, fb_cld, float(fb_prec.max()), float(fb_temps.max()), 0.0, is_day=True)
+                    night_icon, _ = get_accurate_weather_display(0, fb_cld, float(fb_prec.max()), float(fb_temps.min()), 0.0, is_day=False)
+                    t_max_disp = f"{int(round(float(fb_temps.max())))}°"
+                    t_min_disp = f"{int(round(float(fb_temps.min())))}°"
+                    has_fb_rain = float(fb_prec.sum()) >= 0.2
+                    pop_badge = f"💧 {fb_prec.sum():.1f} mm" if has_fb_rain else "☀️ Kuru"
+                    pop_badge_color = "#38bdf8" if has_fb_rain else "#94a3b8"
+                else:
+                    day_icon, day_desc, night_icon = "⚪", "Veri yok", "⚪"
+                    t_max_disp, t_min_disp = "—", "—"
+                    pop_badge = "Veri yok"
+                    pop_badge_color = "#64748b"
     
             border_style = (
                 "border: 1.8px solid #38bdf8; background: rgba(56, 189, 248, 0.12); box-shadow: 0 4px 14px rgba(56, 189, 248, 0.15);"
                 if is_selected_card
                 else ""
             )
-            pop_badge = f"💧 %{pop_max_v}" if pop_max_v >= 15 else "☀️ Kuru"
-            pop_badge_color = "#38bdf8" if pop_max_v >= 15 else "#94a3b8"
     
             with summary_cols[d_idx]:
                 st.markdown(
@@ -4431,7 +4450,7 @@ else:
                         </div>
                         <div style="font-size: 0.70rem; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 5px;">{day_desc}</div>
                         <div style="font-size: 0.95rem; font-weight: 800;">
-                            <span style="color: #ffb74d;">{t_max_v}°</span> <span style="color: #64748b;">/</span> <span style="color: #64b5f6;">{t_min_v}°</span>
+                            <span style="color: #ffb74d;">{t_max_disp}</span> <span style="color: #64748b;">/</span> <span style="color: #64b5f6;">{t_min_disp}</span>
                         </div>
                         <div style="font-size: 0.70rem; font-weight: 700; color: {pop_badge_color}; margin-top: 4px;">{pop_badge}</div>
                     </div>
@@ -5195,6 +5214,21 @@ else:
                 "neg_desc": "Konvektif dolu veya şiddetli oraj baskısı yok.",
             },
         ]
+        if len(feature_contributions) > 6:
+            feature_info.append({
+                "name": f"Zirai Don & Radyasyon Ayazı ({sel_temp:.1f}°C, Bulut %{sel_cloud:.0f})",
+                "val": float(feature_contributions[6]),
+                "pos_desc": "Açık gökyüzü, düşük rüzgâr ve 1.5°C altı sıcaklık nedeniyle güçlü radyasyonel don baskısı aktif.",
+                "neg_desc": "Radyasyonel zirai don koşulu aktif değil.",
+            })
+        if len(feature_contributions) > 7:
+            raw_dew_dep = float(dew_depression[safe_sel_h])
+            feature_info.append({
+                "name": f"Çiy Noktası Açığı ({raw_dew_dep:.1f}°C)",
+                "val": float(feature_contributions[7]),
+                "pos_desc": "Hava doygunluğa yakın; nem birikimi yağış, sis veya kırağı oluşumunu destekliyor.",
+                "neg_desc": "Alt atmosfer katmanı kuru; virga/buharlaşma etkisi yağış ve sis riskini sönümlüyor.",
+            })
     
         shields = sorted([f for f in feature_info if f["val"] < 0], key=lambda x: x["val"])
         dangers = sorted([f for f in feature_info if f["val"] >= 0], key=lambda x: x["val"], reverse=True)
@@ -5346,15 +5380,65 @@ else:
             })
             st.dataframe(display_df, use_container_width=True)
 
-            with st.expander("🗄️ SQLite Otomatik Doğrulama Veri Tabanı (Audit Log)"):
-                logs_data = get_all_logs()
-                if not logs_data.empty:
-                    st.dataframe(logs_data, use_container_width=True)
-                    st.download_button("📥 Logları İndir (CSV)", data=logs_data.to_csv(index=False).encode("utf-8"), file_name="metacast_logs.csv", mime="text/csv")
-                else:
-                    st.caption("Henüz kayıt bulunmuyor.")
+        with st.expander("🗄️ SQLite Otomatik Doğrulama Veri Tabanı (Audit Log)"):
+            logs_data = get_all_logs()
+            if not logs_data.empty:
+                st.dataframe(logs_data, use_container_width=True)
+                st.download_button("📥 Logları İndir (CSV)", data=logs_data.to_csv(index=False).encode("utf-8"), file_name="metacast_logs.csv", mime="text/csv")
+            else:
+                st.caption("Henüz kayıt bulunmuyor.")
 
-            with st.expander("🗳️ Kullanıcı Geri Bildirimleri (Gerçek Gözlem Arşivi)"):
+        with st.expander("🗳️ Kullanıcı Geri Bildirimleri (Gerçek Gözlem Arşivi)"):
+            fb_records = []
+            seen_fb_keys = set()
+            fb_jsonl_path = "data/user_feedback.jsonl"
+
+            def _ingest_jsonl_lines(raw_text: str):
+                for raw_ln in raw_text.splitlines():
+                    ln = raw_ln.strip()
+                    if not ln:
+                        continue
+                    try:
+                        obj = json.loads(ln)
+                        if isinstance(obj, dict):
+                            dedup_k = (obj.get("submitted_at"), obj.get("location_key"), obj.get("reported_event"))
+                            if dedup_k not in seen_fb_keys:
+                                seen_fb_keys.add(dedup_k)
+                                fb_records.append(obj)
+                    except Exception:
+                        continue
+
+            if os.path.exists(fb_jsonl_path):
+                try:
+                    with open(fb_jsonl_path, "r", encoding="utf-8") as f_fb:
+                        _ingest_jsonl_lines(f_fb.read())
+                except Exception:
+                    pass
+
+            try:
+                import base64 as _b64_view
+
+                try:
+                    _gh_tok = st.secrets.get("GITHUB_TOKEN", None)
+                except Exception:
+                    _gh_tok = None
+                _gh_headers = {"Accept": "application/vnd.github+json"}
+                if _gh_tok:
+                    _gh_headers["Authorization"] = f"Bearer {_gh_tok}"
+                _gh_resp = requests.get(
+                    "https://api.github.com/repos/ozirmakahmet/metacast-malatya/contents/data/user_feedback.jsonl",
+                    headers=_gh_headers,
+                    timeout=6,
+                )
+                if _gh_resp.status_code == 200:
+                    _gh_content = _b64_view.b64decode(_gh_resp.json().get("content", "")).decode("utf-8")
+                    _ingest_jsonl_lines(_gh_content)
+            except Exception:
+                pass
+
+            if fb_records:
+                feedback_df = pd.DataFrame(fb_records[::-1])
+            else:
                 try:
                     fb_conn_view = sqlite3.connect("data/metacast_logs.db")
                     feedback_df = pd.read_sql_query(
@@ -5365,13 +5449,13 @@ else:
                 except Exception:
                     feedback_df = pd.DataFrame()
 
-                if not feedback_df.empty:
-                    st.dataframe(feedback_df, use_container_width=True)
-                    st.download_button(
-                        "📥 Geri Bildirimleri İndir (CSV)",
-                        data=feedback_df.to_csv(index=False).encode("utf-8"),
-                        file_name="user_feedback_events.csv",
-                        mime="text/csv",
-                    )
-                else:
-                    st.caption("Henüz kullanıcı geri bildirimi bulunmuyor.")
+            if not feedback_df.empty:
+                st.dataframe(feedback_df, use_container_width=True, hide_index=True)
+                st.download_button(
+                    "📥 Geri Bildirimleri İndir (CSV)",
+                    data=feedback_df.to_csv(index=False).encode("utf-8"),
+                    file_name="user_feedback_events.csv",
+                    mime="text/csv",
+                )
+            else:
+                st.caption("Henüz kullanıcı geri bildirimi bulunmuyor.")

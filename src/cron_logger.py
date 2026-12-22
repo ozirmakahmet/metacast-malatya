@@ -416,14 +416,8 @@ def run_hourly_logging():
         f"toplam geçerli LTAT gözlemi: {total_count}"
     )
 
-    if total_count > 0 and total_count % 50 == 0:
-        try:
-            from train import retrain_from_logs
-
-            success, message = retrain_from_logs(min_new_records=50)
-            print(f"Otomatik Eğitim ({success}): {message}")
-        except Exception as error:
-            print(f"Yeniden eğitim hatası: {error}")
+    # Model eğitimi logger.yml içinde günde bir kez (00:00 UTC veya manuel tetiklemede)
+    # ayrı bir adım olarak çalıştırılır; saatlik gözlem toplama adımı içinde tetiklenmez.
 
     # Erhaç için faz-doğruluk teşhisi (kar/yağmur/karla karışık tahmin hatalarını izler)
     try:
