@@ -34,7 +34,7 @@
     8.071034
   ],
   "optimal_threshold": 0.5,
-  "last_calibrated_timestamp": "2026-12-22 04:24",
+  "last_calibrated_timestamp": "2026-12-22 11:37",
   "total_logs_trained": 52353,
   "live_station_records": 42,
   "validation_metrics": {
