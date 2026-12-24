@@ -771,6 +771,86 @@ def detect_basin_inversion(
         return None
 
 
+def detect_refreeze_black_ice(
+    times: pd.Series,
+    atm: dict[str, np.ndarray],
+    temp_c: np.ndarray,
+    precip_mm: np.ndarray,
+    snow_cm: np.ndarray,
+    start_idx: int = 0,
+    location_name: str = "Malatya",
+) -> str | None:
+    """Yağış (ince kar/yağmur) sonrası sıcaklık düşüşüyle yeniden donma / kara buz riskini tespit eder."""
+    try:
+        n = len(temp_c)
+        if n < 3:
+            return None
+        s_i = max(0, min(n - 1, int(start_idx)))
+        soil_arr = atm["soil_t"]
+        ir_cl_arr = atm["effective_ir_cloud"]
+        rh_arr = atm["rh_pct"]
+
+        refreeze_hours: list[int] = []
+        prior_p_max = 0.0
+        prior_snow_max = 0.0
+
+        for i in range(s_i, n):
+            win_start = max(0, i - 10)
+            p_prev = float(np.sum(precip_mm[win_start:i])) if i > 0 else 0.0
+            s_prev = float(np.sum(snow_cm[win_start:i])) if i > 0 else 0.0
+            p_now = float(precip_mm[i])
+            t_now = float(temp_c[i])
+            soil_now = float(soil_arr[i])
+
+            # Yağış durdu/hafifledi ama son 10 saatte yağış/kar vardı ve hava/zemin donma eşiğine indi
+            if p_prev >= 0.3 and p_now <= 0.15 and (t_now <= 0.5 or soil_now <= 0.0):
+                refreeze_hours.append(i)
+                prior_p_max = max(prior_p_max, p_prev)
+                prior_snow_max = max(prior_snow_max, s_prev)
+
+        if refreeze_hours:
+            h_first = pd.to_datetime(times.iloc[refreeze_hours[0]]).strftime("%H:00")
+            h_last = pd.to_datetime(times.iloc[refreeze_hours[-1]]).strftime("%H:00")
+            min_t = float(np.min(temp_c[refreeze_hours]))
+            min_soil = float(np.min(soil_arr[refreeze_hours]))
+            min_cl = float(np.min(ir_cl_arr[refreeze_hours]))
+            clear_note = "gökyüzünün açılması ve " if min_cl <= 45.0 else ""
+
+            if prior_snow_max >= 0.1:
+                kar_yapisi = "ince/ıslak yapıdaki kar" if prior_snow_max < 3.5 else "yağan kar örtüsü"
+                return (
+                    f"🧊 **YAĞIŞ SONRASI BUZLANMA (KARA BUZ) UYARISI ({location_name}):** "
+                    f"Öncesinde düşen **{kar_yapisi}** (~{prior_snow_max:.1f} cm / {prior_p_max:.1f} mm) kesildikten sonra "
+                    f"**{h_first}–{h_last}** saatleri arasında {clear_note}sıcaklığın **{min_t:+.1f}°C** "
+                    f"(zemin **{min_soil:+.1f}°C**) seviyesine inmesiyle yüzeyde sert buzlanma bekleniyor."
+                )
+            return (
+                f"🧊 **ISLAK ZEMİN DONMA (KARA BUZ) UYARISI ({location_name}):** "
+                f"**{prior_p_max:.1f} mm** yağışın ardından **{h_first}–{h_last}** saatleri arasında "
+                f"{clear_note}sıcaklığın **{min_t:+.1f}°C** (zemin **{min_soil:+.1f}°C**) altına düşmesiyle "
+                f"ıslak yol, köprü ve kaldırımlarda gizli buzlanma riski var."
+            )
+
+        # Yağış olmasa da çok yüksek nem + açık gece ayazıyla sessiz kırağı/buzlanma
+        frost_ice_hours = [
+            i for i in range(s_i, n)
+            if float(temp_c[i]) <= -1.0 and float(soil_arr[i]) <= -0.5 and float(rh_arr[i]) >= 86.0
+        ]
+        if len(frost_ice_hours) >= 2:
+            h_first = pd.to_datetime(times.iloc[frost_ice_hours[0]]).strftime("%H:00")
+            h_last = pd.to_datetime(times.iloc[frost_ice_hours[-1]]).strftime("%H:00")
+            min_t = float(np.min(temp_c[frost_ice_hours]))
+            max_rh = float(np.max(rh_arr[frost_ice_hours]))
+            return (
+                f"🧊 **KIRAĞI & SESSİZ BUZLANMA UYARISI ({location_name}):** "
+                f"Yağış beklenmese de yüksek nem (**%{max_rh:.0f}**) ve gece ayazıyla **{h_first}–{h_last}** "
+                f"saatleri arasında sıcaklık **{min_t:+.1f}°C** seviyesine düşeceğinden köprü, viyadük ve gölge yollarda kırağı kaynaklı buzlanma oluşabilir."
+            )
+        return None
+    except Exception:
+        return None
+
+
 def classify_comprehensive_events(
     atm: dict[str, np.ndarray],
     temp_c: np.ndarray,

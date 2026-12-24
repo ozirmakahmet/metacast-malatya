@@ -27,6 +27,7 @@ try:
         build_hazard_feature_matrix,
         compute_stull_wet_bulb,
         detect_basin_inversion,
+        detect_refreeze_black_ice,
         explain_hourly_weather_physics,
         extract_atmospheric_frame,
         fetch_and_predict_extended_regime_14d,
@@ -49,6 +50,7 @@ except ImportError:
         build_hazard_feature_matrix,
         compute_stull_wet_bulb,
         detect_basin_inversion,
+        detect_refreeze_black_ice,
         explain_hourly_weather_physics,
         extract_atmospheric_frame,
         fetch_and_predict_extended_regime_14d,
@@ -395,7 +397,7 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
     weather_url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat_str}&longitude={lon_str}"
         f"&hourly={route_vars}&models=ecmwf_ifs,gfs_seamless,icon_seamless"
-        f"&timezone=Europe%2FIstanbul&forecast_days=2"
+        f"&timezone=Europe%2FIstanbul&past_days=1&forecast_days=2"
     )
     w_resp = []
     try:
@@ -446,12 +448,19 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
             opt_thr_wp = float(wp_ml["optimal_threshold_pct"])
             ml_event = str(wp_ml["event_labels"][h_idx])
             snow = float(wp_ml["atm"]["snowfall"][h_idx])
+            soil_wp = float(wp_ml["atm"]["soil_t"][h_idx])
+            blh_wp = float(wp_ml["atm"]["blh"][h_idx])
+            prior_p_wp = float(np.sum(wp_ml["precip_mm"][max(0, h_idx - 8):h_idx])) if h_idx > 0 else 0.0
         else:
             raw_t, rh, dew, precip, snow, gust = 4.0, 65.0, 0.0, 0.0, 0.0, 15.0
             ml_risk_pct, opt_thr_wp, ml_event = 10.0, 45.0, "Yağış Yok"
+            soil_wp, blh_wp, prior_p_wp = 4.0, 600.0, 0.0
 
         risks = []
+        terrain_alerts = []
         risk_level = 0
+        tpi_wp = topo.get("tpi")
+        south_wp = topo.get("southness")
 
         if ml_event != "Yağış Yok":
             risks.append(ml_event)
@@ -460,8 +469,41 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
             else:
                 risk_level = max(risk_level, 1)
 
-        if raw_t <= 1.0 and (rh >= 78.0 or precip > 0.0):
+        if prior_p_wp >= 0.3 and precip <= 0.15 and (raw_t <= 0.5 or soil_wp <= 0.0):
+            terrain_alerts.append(
+                f"Önceki saatlerdeki yağış ({prior_p_wp:.1f} mm) sonrası sıcaklık {raw_t:+.1f}°C (zemin {soil_wp:+.1f}°C) olduğundan yolda yeniden donma / kara buz riski."
+            )
             if "Buzlanma" not in " ".join(risks):
+                risks.append("🧊 Yağış Sonrası Kara Buz")
+            risk_level = 2
+
+        if tpi_wp is not None and float(tpi_wp) <= -12.0 and raw_t <= 2.0:
+            terrain_alerts.append(
+                f"Vadi çukuru (TPI {float(tpi_wp):+.0f} m): soğuk hava tabanda çöktüğü için çevresinden daha soğuk; yerel don ve gizli buzlanma olabilir."
+            )
+            risk_level = max(risk_level, 2 if raw_t <= 0.5 else 1)
+
+        if south_wp is not None and float(south_wp) <= -0.35 and raw_t <= 2.5 and (prior_p_wp >= 0.2 or rh >= 80.0):
+            terrain_alerts.append(
+                "Kuzey bakılı gölge yamaç: güneş almadığı için eriyen kar/nem asfaltta donarak buz tutabilir."
+            )
+            risk_level = max(risk_level, 1)
+
+        if ((tpi_wp is not None and float(tpi_wp) >= 15.0) or (elev is not None and elev >= 1350)) and (gust >= 42.0 or raw_t <= 0.0):
+            elev_lbl_wp = f"{elev} m" if elev is not None else "yüksek kesim"
+            terrain_alerts.append(
+                f"Yüksek geçit/tepe ({elev_lbl_wp}): açık rüzgâr ({gust:.0f} km/s) ve soğuk nedeniyle savrulma ve ani buzlanma riski."
+            )
+            risk_level = max(risk_level, 2 if (gust >= 50.0 or raw_t <= -1.5) else 1)
+
+        if tpi_wp is not None and float(tpi_wp) <= -8.0 and (raw_t - dew) <= 1.8 and blh_wp <= 450.0:
+            terrain_alerts.append(
+                "Vadi tabanında sığ sınır tabakası ve enverziyon sisi nedeniyle ani görüş düşüşü olabilir."
+            )
+            risk_level = max(risk_level, 1)
+
+        if raw_t <= 1.0 and (rh >= 78.0 or precip > 0.0):
+            if "Buzlanma" not in " ".join(risks) and "Kara Buz" not in " ".join(risks):
                 risks.append("🧊 Gizli Buzlanma (Kara Buz)")
             risk_level = 2
 
@@ -500,6 +542,7 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
             "ml_risk_pct": round(ml_risk_pct, 1),
             "station_ref": f"{nearest_loc.display_name} ({nearest_km:.1f} km)",
             "risks": risks,
+            "terrain_alerts": terrain_alerts,
             "risk_level": risk_level,
         })
 
@@ -3034,6 +3077,20 @@ if mode == "AI Rota Asistanı":
     if len(high_risk_segs) > 0 and later_high_cnt < len(high_risk_segs):
         timing_advice = f"<br>💡 <strong>AI Zamanlama Önerisi:</strong> Yola çıkışı <strong>2 saat ertelerseniz ({(depart_dt + timedelta(hours=2)).strftime('%H:%M')})</strong> güzergâhtaki yüksek riskli nokta sayısı {len(high_risk_segs)} yerine {later_high_cnt} noktaya düşüyor."
 
+    terrain_alert_items = []
+    for s in segs:
+        for ta in s.get("terrain_alerts", []):
+            elev_s = f"{s['elev']} m" if s.get("elev") is not None else ""
+            terrain_alert_items.append(
+                f"• <strong>{s['km']}. km ({s['place']}{', ' + elev_s if elev_s else ''} • {s['eta_time']}):</strong> {ta}"
+            )
+    terrain_brief_html = ""
+    if terrain_alert_items:
+        terrain_brief_html = (
+            "<br><br><strong>🏔️ Güzergâh Arazi & Mikro-İklim Uyarıları (Vadi / Geçit / Gölge Yamaç):</strong><br>"
+            + "<br>".join(terrain_alert_items[:5])
+        )
+
     st.markdown(
         f"""
         <div style="background: rgba(15, 23, 42, 0.85); border-left: 5px solid {box_border}; border-radius: 12px; padding: 16px 20px; margin: 14px 0; color: #f8fafc; line-height: 1.65;">
@@ -3043,6 +3100,7 @@ if mode == "AI Rota Asistanı":
             Güzergâhın en yüksek noktası <strong>{f"{max_elev_seg['place']} ({max_elev_seg['elev']} m)" if max_elev_seg else "Rakım verisi alınamadı"}</strong> olup, yol boyunca en düşük sıcaklık 
             <strong>{min_temp_seg['temp']}°C</strong> ({min_temp_seg['place']}, saat {min_temp_seg['eta_time']}) olarak hesaplanmıştır.<br><br>
             {risk_summary_text}
+            {terrain_brief_html}
             {timing_advice}
         </div>
         """,
@@ -3054,13 +3112,14 @@ if mode == "AI Rota Asistanı":
     for idx, s in enumerate(segs):
         with seg_cols[idx % 4]:
             c_border = "#ef4444" if s["risk_level"] == 2 else ("#f59e0b" if s["risk_level"] == 1 else "#38bdf8")
+            ta_line = f"<div style='margin-top:4px; color:#fcd34d; font-size:0.74rem;'>⛰️ {s['terrain_alerts'][0]}</div>" if s.get("terrain_alerts") else ""
             st.markdown(
                 f"""
                 <div style="background: rgba(30, 41, 59, 0.7); border: 1px solid {c_border}; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 0.82rem;">
                     <div style="color: #94a3b8; font-weight: 600;">🕒 {s['eta_time']} (+{s['eta_min']} dk) • {s['km']} km</div>
                     <div style="font-size: 0.92rem; font-weight: 700; color: #f8fafc; margin: 2px 0;">📍 {s['place']} ({f"{s['elev']} m" if s['elev'] is not None else "Rakım yok"})</div>
                     <div style="color: #cbd5e1;">🌡️ <strong>{s['temp']}°C</strong> • 💨 {int(s['gust'])} km/s • 💧 {s['precip']} mm</div>
-                    <div style="margin-top: 4px; color: #e2e8f0;">{' • '.join(s['risks'])}</div>
+                    <div style="margin-top: 4px; color: #e2e8f0;">{' • '.join(s['risks'])}</div>{ta_line}
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -4100,6 +4159,18 @@ else:
     )
     if _inv_alert:
         st.warning(_inv_alert)
+
+    _ice_alert = detect_refreeze_black_ice(
+        df["time"],
+        atm_day,
+        temp.to_numpy(dtype=float),
+        precip.to_numpy(dtype=float),
+        snow_cm_s.to_numpy(dtype=float),
+        start_idx=cur_idx,
+        location_name=active_location_name.split(" (")[0],
+    )
+    if _ice_alert:
+        st.warning(_ice_alert)
 
     _phys_idx = max(0, min(len(df) - 1, int(cur_idx)))
     _phys_time_lbl = df["time"].iloc[_phys_idx].strftime("%H:00")
