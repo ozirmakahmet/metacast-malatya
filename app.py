@@ -26,6 +26,7 @@ try:
         HAZARD_FEATURE_METADATA,
         build_hazard_feature_matrix,
         compute_stull_wet_bulb,
+        detect_basin_inversion,
         extract_atmospheric_frame,
         fetch_and_predict_extended_regime_14d,
         load_hazard_model_payload,
@@ -46,6 +47,7 @@ except ImportError:
         HAZARD_FEATURE_METADATA,
         build_hazard_feature_matrix,
         compute_stull_wet_bulb,
+        detect_basin_inversion,
         extract_atmospheric_frame,
         fetch_and_predict_extended_regime_14d,
         load_hazard_model_payload,
@@ -2463,7 +2465,8 @@ if mode == "Akademik Doğrulama Modu":
                     tc = tp_data.get("temp_coefs", {})
                     st.info(
                         f"**GPS Mekânsal-Topoğrafik ML:** 🟢 Aktif (**{tp_data.get('pair_samples', 0)}** eşzamanlı istasyon çifti) • "
-                        f"Rakım Gradyanı: **{tc.get('d_elev_100m', 0):+.2f}°C/100m** • "
+                        f"Normal Gradyan: **{tc.get('d_elev_100m', 0):+.2f}°C/100m** • "
+                        f"Enverziyon Ters Gradyanı: **{tc.get('d_elev_100m_x_inversion', 0):+.2f}°C/100m** • "
                         f"Vadi Gece Enverziyonu: **{tc.get('d_tpi_10m_x_clear_night', 0):+.2f}°C/10m TPI**"
                     )
                 else:
@@ -3909,6 +3912,15 @@ else:
     _front_alert = detect_malatya_winter_front(df, datetime.now(TR_TZ), active_location_name.split(" (")[0])
     if _front_alert:
         st.warning(_front_alert)
+
+    _inv_alert = detect_basin_inversion(
+        atm_day,
+        temp.to_numpy(dtype=float),
+        cur_idx,
+        active_location_name.split(" (")[0],
+    )
+    if _inv_alert:
+        st.warning(_inv_alert)
     
     # ==============================================================================
     # 🗂️ 3 ANA SEKME İLE SADELEŞTİRİLMİŞ MODÜLER YAPI
@@ -4782,12 +4794,13 @@ else:
         sel_cl_mid = float(cloud_mid_s.iloc[safe_sel_h])
         sel_cl_high = float(cloud_high_s.iloc[safe_sel_h])
         sel_t700 = float(t700_s.iloc[safe_sel_h])
+        sel_inv_s = float(atm_day["inversion_strength"][safe_sel_h])
 
         vp1, vp2, vp3, vp4, vp5 = st.columns(5)
         vp1.metric("Gökyüzü & Bulut", sky_labels_day[safe_sel_h], delta=f"Alçak %{sel_cl_low:.0f} | Orta %{sel_cl_mid:.0f} | Yük. %{sel_cl_high:.0f}", delta_color="off")
         vp2.metric("2m / Islak Hazne", f"{sel_temp:.1f}°C / {sel_wb:.1f}°C", delta=f"Zemin (0cm): {sel_soil:.1f}°C", delta_color="off")
         vp3.metric("850 / 700 hPa", f"{sel_t850:.1f}°C / {sel_t700:.1f}°C", delta=f"500 hPa: {sel_t500:.1f}°C", delta_color="off")
-        vp4.metric("Sınır Tabakası (BLH)", f"{sel_blh:.0f} m", delta=f"Donma Sev.: {sel_frz:.0f} m", delta_color="off")
+        vp4.metric("Sınır Tabakası (BLH)", f"{sel_blh:.0f} m", delta=f"Enverziyon: {sel_inv_s:.2f} | Donma: {sel_frz:.0f} m", delta_color="off")
         vp5.metric("Seçili Saat Hadise", precip_types[safe_sel_h], delta=f"ML Risk: %{sel_risk:.1f}", delta_color="off")
 
         ep_cols = st.columns(6)

@@ -161,6 +161,9 @@ NUMERICAL_TEMP_FEATURES: list[str] = [
     "hour_cos",
     "doy_sin",
     "doy_cos",
+    "inversion_strength",
+    "blh_norm",
+    "pressure_anom",
 ]
 
 NUMERICAL_WIND_FEATURES: list[str] = [
@@ -374,6 +377,16 @@ def extract_atmospheric_frame(df: pd.DataFrame) -> dict[str, np.ndarray]:
         * np.clip((14.0 - w_mean) / 14.0, 0.0, 1.0)
         * np.clip((650.0 - blh) / 450.0, 0.25, 1.0)
     )
+    # Gündüz+gece kalıcı havza sıcaklık terselmesi (enverziyon) şiddeti:
+    # Normalde 850 hPa (~1500m), Malatya ovasından (~900m) ~3.5-4.5°C soğuktur.
+    # t850 - ec_t >= -2.0°C iken zayıf rüzgâr ve sığ sınır tabakası (BLH) soğuk havayı ovada hapseder.
+    pressure_anom = (ec_pres - 1013.25) / 10.0
+    blh_norm = np.clip(blh / 1000.0, 0.05, 3.0)
+    inversion_strength = (
+        np.clip((t850 - ec_t + 2.0) / 5.0, 0.0, 2.5)
+        * np.exp(-w_mean / 10.0)
+        * np.clip((650.0 - blh) / 450.0, 0.20, 1.0)
+    )
     wind_corridor_open = (1.0 - mountain_blockage) * np.clip((g_mean - 25.0) / 30.0, 0.0, 1.5)
 
     hour_sin = np.sin(2.0 * np.pi * hours / 24.0)
@@ -438,6 +451,9 @@ def extract_atmospheric_frame(df: pd.DataFrame) -> dict[str, np.ndarray]:
         "is_night": is_night,
         "effective_clear_night": effective_clear_night,
         "fog_inversion_index": fog_inversion_index,
+        "inversion_strength": inversion_strength,
+        "blh_norm": blh_norm,
+        "pressure_anom": pressure_anom,
         "wind_corridor_open": wind_corridor_open,
         "hour_sin": hour_sin,
         "hour_cos": hour_cos,
@@ -447,7 +463,7 @@ def extract_atmospheric_frame(df: pd.DataFrame) -> dict[str, np.ndarray]:
 
 
 def build_numerical_temp_matrix(atm: dict[str, np.ndarray]) -> np.ndarray:
-    """Sıcaklık MOS regresyonu için 20 boyutlu öznitelik matrisini oluşturur."""
+    """Sıcaklık MOS regresyonu için 23 boyutlu öznitelik matrisini oluşturur."""
     t_stack = np.vstack([atm["ec_t"], atm["gfs_t"], atm["icon_t"]])
     t_spread = np.ptp(t_stack, axis=0)
     return np.column_stack([
@@ -471,6 +487,9 @@ def build_numerical_temp_matrix(atm: dict[str, np.ndarray]) -> np.ndarray:
         atm["hour_cos"],
         atm["doy_sin"],
         atm["doy_cos"],
+        atm["inversion_strength"],
+        atm["blh_norm"],
+        atm["pressure_anom"],
     ])
 
 
@@ -676,12 +695,17 @@ def apply_spatial_topographic_ml(
         c_valley_inv = float(coefs.get("d_tpi_10m_x_clear_night", 0.18))
         c_aspect_day = float(coefs.get("d_southness_x_clear_day", 0.45))
         c_dam_night = float(coefs.get("d_dam_prox_x_night", 0.60))
+        c_inv_elev = float(coefs.get("d_elev_100m_x_inversion", 0.0))
+        c_inv_tpi = float(coefs.get("d_tpi_10m_x_inversion", 0.0))
 
+        inv_s = atm["inversion_strength"]
         delta_t = (
             c_lapse * d_elev_100m
             + c_valley_inv * d_tpi_10m * atm["effective_clear_night"]
             + c_aspect_day * d_south * clear_day
             + c_dam_night * d_dam_prox * atm["is_night"]
+            + c_inv_elev * d_elev_100m * inv_s
+            + c_inv_tpi * d_tpi_10m * inv_s
         )
         delta_t = np.clip(delta_t, -7.0, 5.5)
 
@@ -711,6 +735,40 @@ def apply_spatial_topographic_ml(
         "mean_wind_mult": round(float(np.mean(wind_mult)), 2),
     })
     return adj_temp, adj_wind, adj_gust, info
+
+
+def detect_basin_inversion(
+    atm: dict[str, np.ndarray],
+    temp_c: np.ndarray,
+    idx: int,
+    location_name: str = "Malatya",
+) -> str | None:
+    """Havzada aktif sıcaklık terselmesi (enverziyon) varsa fiziksel gerekçesiyle uyarı üretir."""
+    try:
+        n = len(temp_c)
+        if n == 0:
+            return None
+        i = max(0, min(n - 1, int(idx)))
+        inv_s = float(atm["inversion_strength"][i])
+        t2m = float(temp_c[i])
+        t850 = float(atm["t850"][i])
+        blh = float(atm["blh"][i])
+        w = float(atm["w_mean"][i])
+        pres = float(atm["ec_pres"][i])
+        diff_850_2m = t850 - t2m
+
+        if inv_s >= 0.30 or (diff_850_2m >= -1.5 and w <= 12.0 and blh <= 480.0):
+            seviye = "KUVVETLİ" if inv_s >= 0.65 or diff_850_2m >= 0.5 else "AKTİF"
+            return (
+                f"🌫️ **{seviye} SICAKLIK TERSELMESİ (ENVERZİYON) UYARISI ({location_name}):** "
+                f"850 hPa (~1.500 m) **{t850:+.1f}°C** iken yer seviyesi **{t2m:+.1f}°C**, "
+                f"sınır tabakası **{blh:.0f} m** (sığ), rüzgâr **{w:.0f} km/s** ve basınç **{pres:.0f} hPa**. "
+                f"Yüksek basınç kapağı soğuk ve nemli havayı ova/vadi tabanına hapsettiği için "
+                f"alçak kesimler yüksek yamaçlardan daha soğuk, puslu/sisli ve ayazlı seyrediyor."
+            )
+        return None
+    except Exception:
+        return None
 
 
 def classify_comprehensive_events(

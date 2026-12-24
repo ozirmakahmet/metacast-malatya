@@ -1136,6 +1136,7 @@ def train_numerical_mos_for_location(location: LocationConfig) -> tuple[str, pd.
     merged["effective_clear_night"] = atm["effective_clear_night"]
     merged["effective_ir_cloud"] = atm["effective_ir_cloud"]
     merged["is_night"] = atm["is_night"]
+    merged["inversion_strength"] = atm["inversion_strength"]
     return (
         f"{location.display_name} MOS: T_aktif={t_spec.get('active')} ({int(np.sum(mask_t))}s, "
         f"MAE={t_metrics.get('ml_val_mae', '-')}) | G_aktif={g_spec.get('active')} ({int(np.sum(mask_g))}s)",
@@ -1198,8 +1199,16 @@ def train_spatial_topographic_model(merged_by_loc: dict[str, pd.DataFrame]) -> s
                         cn = 0.5 * (float(r1.get("effective_clear_night", 0.0)) + float(r2.get("effective_clear_night", 0.0)))
                         is_n = 0.5 * (float(r1.get("is_night", 0.0)) + float(r2.get("is_night", 0.0)))
                         ir_c = 0.5 * (float(r1.get("effective_ir_cloud", 50.0)) + float(r2.get("effective_ir_cloud", 50.0)))
+                        inv_s = 0.5 * (float(r1.get("inversion_strength", 0.0)) + float(r2.get("inversion_strength", 0.0)))
                         c_day = (1.0 - is_n) * (1.0 - ir_c / 100.0)
-                        X_pairs_t.append([d_elev_100, d_tpi_10 * cn, d_south * c_day, d_dam * is_n])
+                        X_pairs_t.append([
+                            d_elev_100,
+                            d_tpi_10 * cn,
+                            d_south * c_day,
+                            d_dam * is_n,
+                            d_elev_100 * inv_s,
+                            d_tpi_10 * inv_s,
+                        ])
                         y_pairs_t.append(dt_obs)
 
                 w1, w2 = r1.get("obs_wind_kmh"), r2.get("obs_wind_kmh")
@@ -1236,6 +1245,8 @@ def train_spatial_topographic_model(merged_by_loc: dict[str, pd.DataFrame]) -> s
         "d_tpi_10m_x_clear_night": round(float(np.clip(ct[1], 0.0, 0.55)), 4),
         "d_southness_x_clear_day": round(float(np.clip(ct[2], 0.0, 1.40)), 4),
         "d_dam_prox_x_night": round(float(np.clip(ct[3], -0.20, 1.60)), 4),
+        "d_elev_100m_x_inversion": round(float(np.clip(ct[4], 0.0, 1.40)), 4),
+        "d_tpi_10m_x_inversion": round(float(np.clip(ct[5], 0.0, 0.70)), 4),
     }
 
     if len(y_pairs_w) >= 40:
@@ -1256,6 +1267,8 @@ def train_spatial_topographic_model(merged_by_loc: dict[str, pd.DataFrame]) -> s
         temp_coefs["d_tpi_10m_x_clear_night"],
         temp_coefs["d_southness_x_clear_day"],
         temp_coefs["d_dam_prox_x_night"],
+        temp_coefs["d_elev_100m_x_inversion"],
+        temp_coefs["d_tpi_10m_x_inversion"],
     ])
     pair_mae = float(np.mean(np.abs(pred_pairs - yt)))
 
@@ -1274,7 +1287,9 @@ def train_spatial_topographic_model(merged_by_loc: dict[str, pd.DataFrame]) -> s
 
     return (
         f"Mekânsal-Topoğrafik ML AKTİF ({len(y_pairs_t)} eşzamanlı istasyon çifti, "
-        f"gradyan={temp_coefs['d_elev_100m']:+.2f}°C/100m, vadi_inv={temp_coefs['d_tpi_10m_x_clear_night']:+.2f})"
+        f"gradyan={temp_coefs['d_elev_100m']:+.2f}°C/100m, "
+        f"enverziyon_ters={temp_coefs['d_elev_100m_x_inversion']:+.2f}, "
+        f"vadi_inv={temp_coefs['d_tpi_10m_x_clear_night']:+.2f})"
     )
 
 
