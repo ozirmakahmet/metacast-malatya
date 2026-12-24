@@ -2062,12 +2062,22 @@ if mode == "Model Kıyaslama Arenası":
     wind_is_gust = arena_loc_cfg.ground_truth_source == "metar"
     wind_var_label = "Rüzgâr Hamlesi (km/s)" if wind_is_gust else "Sürekli Rüzgâr Hızı (km/s, MGM ws×3.6)"
 
-    # Gerçek istasyon gözlemlerini tek bir saatlik sözlükte birleştir (asla başka istasyon karıştırılmaz!)
+    # Gerçek istasyon gözlemlerini tek bir saatlik sözlükte birleştir (asla başka istasyon karıştırılmaz, None ile eski geçerli veri silinmez!)
     obs_by_hour: dict[str, dict[str, float | None]] = {}
+
+    def _merge_obs_hour(hk_key: str, updates: dict[str, float | None]) -> None:
+        cur = obs_by_hour.get(hk_key, {})
+        for uk, uv in updates.items():
+            if uv is not None:
+                cur[uk] = uv
+            elif uk not in cur:
+                cur[uk] = None
+        obs_by_hour[hk_key] = cur
+
     if arena_loc_cfg.ground_truth_source == "metar":
         ltat_96h = fetch_ltat_24h_metar_history()
         for hk_96, rec_96 in ltat_96h.items():
-            obs_by_hour[hk_96[:13]] = {"temp": rec_96.get("temp"), "wind": rec_96.get("gust")}
+            _merge_obs_hour(hk_96[:13], {"temp": rec_96.get("temp"), "wind": rec_96.get("gust")})
         if os.path.exists("data/metacast_logs.db"):
             try:
                 conn_ar = sqlite3.connect("data/metacast_logs.db")
@@ -2080,19 +2090,21 @@ if mode == "Model Kıyaslama Arenası":
                 conn_ar.close()
                 for _, vr in df_vl.iterrows():
                     hk_v = str(vr["timestamp"])[:13]
-                    prev_o = obs_by_hour.get(hk_v, {})
-                    obs_by_hour[hk_v] = {
-                        "temp": float(vr["obs_temp"]) if pd.notna(vr.get("obs_temp")) else prev_o.get("temp"),
-                        "wind": float(vr["obs_gust"]) if pd.notna(vr.get("obs_gust")) else prev_o.get("wind"),
-                        "db_mc_t": float(vr["mc_temp"]) if pd.notna(vr.get("mc_temp")) else None,
-                        "db_ec_t": float(vr["ecmwf_temp"]) if pd.notna(vr.get("ecmwf_temp")) else None,
-                        "db_gf_t": float(vr["gfs_temp"]) if pd.notna(vr.get("gfs_temp")) else None,
-                        "db_ic_t": float(vr["icon_temp"]) if pd.notna(vr.get("icon_temp")) else None,
-                        "db_mc_w": float(vr["mc_gust"]) if pd.notna(vr.get("mc_gust")) else None,
-                        "db_ec_w": float(vr["ecmwf_gust"]) if pd.notna(vr.get("ecmwf_gust")) else None,
-                        "db_gf_w": float(vr["gfs_gust"]) if pd.notna(vr.get("gfs_gust")) else None,
-                        "db_ic_w": float(vr["icon_gust"]) if pd.notna(vr.get("icon_gust")) else None,
-                    }
+                    _merge_obs_hour(
+                        hk_v,
+                        {
+                            "temp": float(vr["obs_temp"]) if pd.notna(vr.get("obs_temp")) else None,
+                            "wind": float(vr["obs_gust"]) if pd.notna(vr.get("obs_gust")) else None,
+                            "db_mc_t": float(vr["mc_temp"]) if pd.notna(vr.get("mc_temp")) else None,
+                            "db_ec_t": float(vr["ecmwf_temp"]) if pd.notna(vr.get("ecmwf_temp")) else None,
+                            "db_gf_t": float(vr["gfs_temp"]) if pd.notna(vr.get("gfs_temp")) else None,
+                            "db_ic_t": float(vr["icon_temp"]) if pd.notna(vr.get("icon_temp")) else None,
+                            "db_mc_w": float(vr["mc_gust"]) if pd.notna(vr.get("mc_gust")) else None,
+                            "db_ec_w": float(vr["ecmwf_gust"]) if pd.notna(vr.get("ecmwf_gust")) else None,
+                            "db_gf_w": float(vr["gfs_gust"]) if pd.notna(vr.get("gfs_gust")) else None,
+                            "db_ic_w": float(vr["icon_gust"]) if pd.notna(vr.get("icon_gust")) else None,
+                        },
+                    )
             except Exception:
                 pass
     else:
@@ -2118,11 +2130,11 @@ if mode == "Model Kıyaslama Arenası":
                             continue
                         dt_u = ts_c.to_pydatetime()
                     hk_m = dt_u.astimezone(TR_TZ).strftime("%Y-%m-%d %H")
-                    obs_by_hour[hk_m] = {"temp": parsed["temp_c"], "wind": parsed["wind_kmh"]}
+                    _merge_obs_hour(hk_m, {"temp": parsed["temp_c"], "wind": parsed["wind_kmh"]})
             except Exception:
                 pass
 
-    # `station_hourly_verification` tablosundaki arşivlenmiş çoklu istasyon kayıtlarını da ekle
+    # `station_hourly_verification` tablosundaki arşivlenmiş çoklu istasyon kayıtlarını da koruyucu birleştir
     if os.path.exists("data/metacast_logs.db"):
         try:
             conn_sh = sqlite3.connect("data/metacast_logs.db")
@@ -2144,18 +2156,21 @@ if mode == "Model Kıyaslama Arenası":
                     w_obs = sr["obs_gust_kmh"] if wind_is_gust else sr["obs_wind_kmh"]
                     if pd.isna(sr.get("obs_temp_c")) and pd.isna(w_obs):
                         continue
-                    obs_by_hour[hk_s] = {
-                        "temp": float(sr["obs_temp_c"]) if pd.notna(sr.get("obs_temp_c")) else None,
-                        "wind": float(w_obs) if pd.notna(w_obs) else None,
-                        "db_mc_t": float(sr["mc_temp_c"]) if pd.notna(sr.get("mc_temp_c")) else None,
-                        "db_ec_t": float(sr["ecmwf_temp_c"]) if pd.notna(sr.get("ecmwf_temp_c")) else None,
-                        "db_gf_t": float(sr["gfs_temp_c"]) if pd.notna(sr.get("gfs_temp_c")) else None,
-                        "db_ic_t": float(sr["icon_temp_c"]) if pd.notna(sr.get("icon_temp_c")) else None,
-                        "db_mc_w": float(sr["mc_gust_kmh" if wind_is_gust else "mc_wind_kmh"]) if pd.notna(sr.get("mc_gust_kmh" if wind_is_gust else "mc_wind_kmh")) else None,
-                        "db_ec_w": float(sr["ecmwf_gust_kmh" if wind_is_gust else "ecmwf_wind_kmh"]) if pd.notna(sr.get("ecmwf_gust_kmh" if wind_is_gust else "ecmwf_wind_kmh")) else None,
-                        "db_gf_w": float(sr["gfs_gust_kmh" if wind_is_gust else "gfs_wind_kmh"]) if pd.notna(sr.get("gfs_gust_kmh" if wind_is_gust else "gfs_wind_kmh")) else None,
-                        "db_ic_w": float(sr["icon_gust_kmh" if wind_is_gust else "icon_wind_kmh"]) if pd.notna(sr.get("icon_gust_kmh" if wind_is_gust else "icon_wind_kmh")) else None,
-                    }
+                    _merge_obs_hour(
+                        hk_s,
+                        {
+                            "temp": float(sr["obs_temp_c"]) if pd.notna(sr.get("obs_temp_c")) else None,
+                            "wind": float(w_obs) if pd.notna(w_obs) else None,
+                            "db_mc_t": float(sr["mc_temp_c"]) if pd.notna(sr.get("mc_temp_c")) else None,
+                            "db_ec_t": float(sr["ecmwf_temp_c"]) if pd.notna(sr.get("ecmwf_temp_c")) else None,
+                            "db_gf_t": float(sr["gfs_temp_c"]) if pd.notna(sr.get("gfs_temp_c")) else None,
+                            "db_ic_t": float(sr["icon_temp_c"]) if pd.notna(sr.get("icon_temp_c")) else None,
+                            "db_mc_w": float(sr["mc_gust_kmh" if wind_is_gust else "mc_wind_kmh"]) if pd.notna(sr.get("mc_gust_kmh" if wind_is_gust else "mc_wind_kmh")) else None,
+                            "db_ec_w": float(sr["ecmwf_gust_kmh" if wind_is_gust else "ecmwf_wind_kmh"]) if pd.notna(sr.get("ecmwf_gust_kmh" if wind_is_gust else "ecmwf_wind_kmh")) else None,
+                            "db_gf_w": float(sr["gfs_gust_kmh" if wind_is_gust else "gfs_wind_kmh"]) if pd.notna(sr.get("gfs_gust_kmh" if wind_is_gust else "gfs_wind_kmh")) else None,
+                            "db_ic_w": float(sr["icon_gust_kmh" if wind_is_gust else "icon_wind_kmh"]) if pd.notna(sr.get("icon_gust_kmh" if wind_is_gust else "icon_wind_kmh")) else None,
+                        },
+                    )
             conn_sh.close()
         except Exception:
             pass
@@ -2195,10 +2210,20 @@ if mode == "Model Kıyaslama Arenası":
             o_t = obs_rec.get("temp")
             o_w = obs_rec.get("wind")
 
-        mc_w_val = float(ml_arena["gust_kmh" if wind_is_gust else "wind_kmh"][idx_r])
-        ec_w_val = float(atm_arena["ec_g" if wind_is_gust else "ec_w"][idx_r])
-        gf_w_val = float(atm_arena["gfs_g" if wind_is_gust else "gfs_w"][idx_r])
-        ic_w_val = float(atm_arena["icon_g" if wind_is_gust else "icon_w"][idx_r])
+        # Geçmiş saatlerde o saatte dondurulup arşivlenmiş gerçek tahmin varsa (prospektif doğrulama) onu kullan!
+        is_past_hr = dt_r <= now_real_dt
+        use_arch_t = is_past_hr and all(obs_rec.get(k) is not None for k in ("db_mc_t", "db_ec_t", "db_gf_t", "db_ic_t"))
+        use_arch_w = is_past_hr and all(obs_rec.get(k) is not None for k in ("db_mc_w", "db_ec_w", "db_gf_w", "db_ic_w"))
+
+        mc_t_val = float(obs_rec["db_mc_t"]) if use_arch_t else float(ml_arena["temp_c"][idx_r])
+        ec_t_val = float(obs_rec["db_ec_t"]) if use_arch_t else float(atm_arena["ec_t"][idx_r])
+        gf_t_val = float(obs_rec["db_gf_t"]) if use_arch_t else float(atm_arena["gfs_t"][idx_r])
+        ic_t_val = float(obs_rec["db_ic_t"]) if use_arch_t else float(atm_arena["icon_t"][idx_r])
+
+        mc_w_val = float(obs_rec["db_mc_w"]) if use_arch_w else float(ml_arena["gust_kmh" if wind_is_gust else "wind_kmh"][idx_r])
+        ec_w_val = float(obs_rec["db_ec_w"]) if use_arch_w else float(atm_arena["ec_g" if wind_is_gust else "ec_w"][idx_r])
+        gf_w_val = float(obs_rec["db_gf_w"]) if use_arch_w else float(atm_arena["gfs_g" if wind_is_gust else "gfs_w"][idx_r])
+        ic_w_val = float(obs_rec["db_ic_w"]) if use_arch_w else float(atm_arena["icon_g" if wind_is_gust else "icon_w"][idx_r])
 
         unified_rows.append({
             "dt": dt_r,
@@ -2207,10 +2232,10 @@ if mode == "Model Kıyaslama Arenası":
             "in_live_window": True,
             "obs_t": o_t,
             "obs_w": o_w,
-            "mc_t": float(ml_arena["temp_c"][idx_r]),
-            "ec_t": float(atm_arena["ec_t"][idx_r]),
-            "gf_t": float(atm_arena["gfs_t"][idx_r]),
-            "ic_t": float(atm_arena["icon_t"][idx_r]),
+            "mc_t": mc_t_val,
+            "ec_t": ec_t_val,
+            "gf_t": gf_t_val,
+            "ic_t": ic_t_val,
             "mc_w": mc_w_val,
             "ec_w": ec_w_val,
             "gf_w": gf_w_val,
@@ -2242,12 +2267,20 @@ if mode == "Model Kıyaslama Arenası":
                 "ic_w": rec_old.get("db_ic_w"),
             })
 
+    def _arena_tol(param_mode: str) -> float:
+        if "Sıcak" in param_mode:
+            return 0.05
+        if "Rüzg" in param_mode:
+            return 0.10
+        return 0.02
+
     def _score_arena_subset(rows_sub: list[dict], param_mode: str):
         models = ("MetaCast", "ECMWF", "GFS", "ICON")
         wins = {m: 0.0 for m in models}
         err_sums = {m: 0.0 for m in models}
         bias_sums = {m: 0.0 for m in models}
         count = 0
+        tol = _arena_tol(param_mode)
 
         for r in rows_sub:
             if r["dt"] > now_real_dt:
@@ -2259,7 +2292,6 @@ if mode == "Model Kıyaslama Arenası":
                 vals = {"MetaCast": float(r["mc_t"]), "ECMWF": float(r["ec_t"]), "GFS": float(r["gf_t"]), "ICON": float(r["ic_t"])}
                 errs = {m: abs(v - ref) for m, v in vals.items()}
                 biases = {m: (v - ref) for m, v in vals.items()}
-                tol = 0.05
             elif "Rüzg" in param_mode:
                 if r["obs_w"] is None or any(r[k] is None for k in ("mc_w", "ec_w", "gf_w", "ic_w")):
                     continue
@@ -2267,7 +2299,6 @@ if mode == "Model Kıyaslama Arenası":
                 vals = {"MetaCast": float(r["mc_w"]), "ECMWF": float(r["ec_w"]), "GFS": float(r["gf_w"]), "ICON": float(r["ic_w"])}
                 errs = {m: abs(v - ref) for m, v in vals.items()}
                 biases = {m: (v - ref) for m, v in vals.items()}
-                tol = 0.10
             else:
                 parts = {m: [] for m in models}
                 if r["obs_t"] is not None and all(r[k] is not None for k in ("mc_t", "ec_t", "gf_t", "ic_t")):
@@ -2280,7 +2311,6 @@ if mode == "Model Kıyaslama Arenası":
                     continue
                 errs = {m: float(np.mean(parts[m])) for m in models}
                 biases = {m: 0.0 for m in models}
-                tol = 0.02
 
             count += 1
             for m in models:
@@ -2298,20 +2328,22 @@ if mode == "Model Kıyaslama Arenası":
 
     st.markdown("### 📊 Toplam Doğrulanmış Başarı (Kümülatif Arşiv)")
     if cum_n > 0:
+        best_cum_mae = min(cum_errs[m] / cum_n for m in ("MetaCast", "ECMWF", "GFS", "ICON"))
         cm1, cm2, cm3, cm4 = st.columns(4)
         for col_m, m_name, badge in zip(
             (cm1, cm2, cm3, cm4),
             ("MetaCast", "ECMWF", "GFS", "ICON"),
-            ("🏆 MetaCast ML", "ECMWF", "GFS", "ICON"),
+            ("MetaCast ML", "ECMWF", "GFS", "ICON"),
         ):
             mae_v = cum_errs[m_name] / cum_n
             bias_v = cum_biases[m_name] / cum_n
             bias_txt = f" | Yanlılık: {bias_v:+.2f}{unit_lbl}" if unit_lbl != "σ" else ""
+            lead_icon = "🥇 " if abs(mae_v - best_cum_mae) <= 0.01 else ""
             col_m.metric(
-                badge,
+                f"{lead_icon}{badge}",
                 f"%{cum_wins[m_name] / cum_n * 100:.1f}",
                 f"MAE: {mae_v:.2f} {unit_lbl}{bias_txt}",
-                delta_color="inverse",
+                delta_color="off",
             )
         st.caption(
             f"**{ref_label}** için toplam **{cum_n} doğrulanmış saat** üzerinden tek motorla hesaplandı "
@@ -2345,18 +2377,57 @@ if mode == "Model Kıyaslama Arenası":
     sub_n, sub_wins, sub_errs, _ = _score_arena_subset(filtered_rows, selected_param)
     c1, c2, c3, c4 = st.columns(4)
     if sub_n > 0:
+        best_sub_mae = min(sub_errs[m] / sub_n for m in ("MetaCast", "ECMWF", "GFS", "ICON"))
         for col_s, m_name in zip((c1, c2, c3, c4), ("MetaCast", "ECMWF", "GFS", "ICON")):
+            s_mae = sub_errs[m_name] / sub_n
+            s_icon = "🥇 " if abs(s_mae - best_sub_mae) <= 0.01 else ""
             col_s.metric(
-                f"{m_name} ({selected_date_filter.split(' ')[0]})",
+                f"{s_icon}{m_name} ({selected_date_filter.split(' ')[0]})",
                 f"%{sub_wins[m_name] / sub_n * 100:.1f}",
-                f"MAE: {sub_errs[m_name] / sub_n:.2f} {unit_lbl} ({sub_n} sa.)",
-                delta_color="inverse",
+                f"MAE: {s_mae:.2f} {unit_lbl} ({sub_n} sa.)",
+                delta_color="off",
             )
     else:
         c1.info("Seçilen gün için henüz gerçekleşmiş istasyon ölçümü yok; aşağıda ileri saat model tahminleri listelenmektedir.")
 
+    # Seçili dönem için görsel kıyaslama grafiği (Sıcaklık ve Rüzgâr modlarında)
+    if "Bileşik" not in selected_param and filtered_rows:
+        ar_times = [r["dt"] for r in filtered_rows]
+        k_obs = "obs_t" if "Sıcak" in selected_param else "obs_w"
+        k_mc = "mc_t" if "Sıcak" in selected_param else "mc_w"
+        k_ec = "ec_t" if "Sıcak" in selected_param else "ec_w"
+        k_gf = "gf_t" if "Sıcak" in selected_param else "gf_w"
+        k_ic = "ic_t" if "Sıcak" in selected_param else "ic_w"
+        fig_ar = go.Figure()
+        fig_ar.add_trace(go.Scatter(x=ar_times, y=[r[k_mc] for r in filtered_rows], name="MetaCast ML", line=dict(color="#38bdf8", width=3)))
+        fig_ar.add_trace(go.Scatter(x=ar_times, y=[r[k_ec] for r in filtered_rows], name="ECMWF", line=dict(color="#a78bfa", width=1.6, dash="dot")))
+        fig_ar.add_trace(go.Scatter(x=ar_times, y=[r[k_gf] for r in filtered_rows], name="GFS", line=dict(color="#fbbf24", width=1.5, dash="dash")))
+        fig_ar.add_trace(go.Scatter(x=ar_times, y=[r[k_ic] for r in filtered_rows], name="ICON", line=dict(color="#34d399", width=1.5, dash="dashdot")))
+        obs_pts_x = [r["dt"] for r in filtered_rows if r[k_obs] is not None and r["dt"] <= now_real_dt]
+        obs_pts_y = [r[k_obs] for r in filtered_rows if r[k_obs] is not None and r["dt"] <= now_real_dt]
+        if obs_pts_x:
+            fig_ar.add_trace(go.Scatter(
+                x=obs_pts_x,
+                y=obs_pts_y,
+                name=f"Gerçek Ölçüm ({ref_label})",
+                mode="lines+markers",
+                line=dict(color="#ffffff", width=2.5),
+                marker=dict(size=6, color="#f43f5e", line=dict(width=1, color="#ffffff")),
+            ))
+        fig_ar.update_layout(
+            height=290,
+            margin=dict(l=10, r=10, t=28, b=10),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(15,23,42,0.45)",
+            font=dict(color="#e2e8f0"),
+            yaxis_title=unit_lbl,
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        )
+        st.plotly_chart(fig_ar, use_container_width=True)
+
     gunler = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
     table_records = []
+    tbl_tol = _arena_tol(selected_param)
     for r in filtered_rows:
         dt_v = r["dt"]
         t_disp = f"{dt_v.strftime('%d.%m')} {gunler[dt_v.weekday()]} • {dt_v.strftime('%H:00')}"
@@ -2375,48 +2446,56 @@ if mode == "Model Kıyaslama Arenası":
         if (not is_fut) and o_val is not None and "Bileşik" not in selected_param:
             errs = {m: abs(float(v) - float(o_val)) for m, v in vals.items()}
             best_e = min(errs.values())
-            winners = [m for m, e in errs.items() if abs(e - best_e) <= 0.08]
+            winners = [m for m, e in errs.items() if abs(e - best_e) <= tbl_tol]
             win_txt = f"🤝 {' & '.join(winners)}" if len(winners) > 1 else f"🏆 {winners[0]}"
             ref_txt = f"{float(o_val):.1f} {unit_lbl}"
             dev_txt = f"{float(vals['MetaCast']) - float(o_val):+.1f} {unit_lbl}"
-        elif (not is_fut) and (r["obs_t"] is not None or r["obs_w"] is not None) and "Bileşik" in selected_param:
-            n_sub, w_sub, e_sub, _ = _score_arena_subset([r], selected_param)
-            if n_sub > 0:
-                best_m = [m for m, wv in w_sub.items() if wv > 0]
-                win_txt = f"🤝 {' & '.join(best_m)}" if len(best_m) > 1 else f"🏆 {best_m[0]}"
-                obs_bits = []
-                if r["obs_t"] is not None:
-                    obs_bits.append(f"{r['obs_t']:.1f}°C")
-                if r["obs_w"] is not None:
-                    obs_bits.append(f"{r['obs_w']:.1f} km/s")
-                ref_txt = " | ".join(obs_bits)
-                table_records.append({
-                    "Tarih & Saat": t_disp,
-                    ref_label: ref_txt,
-                    "MetaCast": f"{e_sub['MetaCast']:.2f} σ",
-                    "ECMWF": f"{e_sub['ECMWF']:.2f} σ",
-                    "GFS": f"{e_sub['GFS']:.2f} σ",
-                    "ICON": f"{e_sub['ICON']:.2f} σ",
-                    "Kazanan": win_txt,
-                    "MetaCast Farkı": f"{e_sub['MetaCast']:.2f} σ",
-                })
-                continue
-            ref_txt = "⚪ Gözlem Eksik"
-            win_txt = "— Ölçüm Eksik"
-            dev_txt = "--"
+        elif "Bileşik" in selected_param:
+            if (not is_fut) and (r["obs_t"] is not None or r["obs_w"] is not None):
+                n_sub, w_sub, e_sub, _ = _score_arena_subset([r], selected_param)
+                if n_sub > 0:
+                    best_m = [m for m, wv in w_sub.items() if wv > 0]
+                    win_txt = f"🤝 {' & '.join(best_m)}" if len(best_m) > 1 else f"🏆 {best_m[0]}"
+                    obs_bits = []
+                    if r["obs_t"] is not None:
+                        obs_bits.append(f"{r['obs_t']:.1f}°C")
+                    if r["obs_w"] is not None:
+                        obs_bits.append(f"{r['obs_w']:.1f} km/s")
+                    ref_txt = " | ".join(obs_bits)
+                    table_records.append({
+                        "Tarih & Saat": t_disp,
+                        ref_label: ref_txt,
+                        "MetaCast": f"{e_sub['MetaCast']:.2f} σ",
+                        "ECMWF": f"{e_sub['ECMWF']:.2f} σ",
+                        "GFS": f"{e_sub['GFS']:.2f} σ",
+                        "ICON": f"{e_sub['ICON']:.2f} σ",
+                        "Kazanan": win_txt,
+                        "MetaCast Farkı": f"{e_sub['MetaCast']:.2f} σ",
+                    })
+                    continue
+            table_records.append({
+                "Tarih & Saat": t_disp,
+                ref_label: "⏳ Ölçüm Bekleniyor" if is_fut else "⚪ Gözlem Kaydı Yok",
+                "MetaCast": "⏳ Bekleniyor" if is_fut else "--",
+                "ECMWF": "⏳ Bekleniyor" if is_fut else "--",
+                "GFS": "⏳ Bekleniyor" if is_fut else "--",
+                "ICON": "⏳ Bekleniyor" if is_fut else "--",
+                "Kazanan": "⏳ Henüz Ölçülmedi" if is_fut else "— Ölçüm Eksik",
+                "MetaCast Farkı": "--",
+            })
+            continue
         else:
             ref_txt = "⏳ Ölçüm Bekleniyor" if is_fut else "⚪ Gözlem Kaydı Yok"
             win_txt = "⏳ Henüz Ölçülmedi" if is_fut else "— Ölçüm Eksik"
             dev_txt = "--"
 
-        u_f = "°C" if "Bileşik" in selected_param else unit_lbl
         table_records.append({
             "Tarih & Saat": t_disp,
             ref_label: ref_txt,
-            "MetaCast": f"{float(vals['MetaCast']):.1f} {u_f}",
-            "ECMWF": f"{float(vals['ECMWF']):.1f} {u_f}",
-            "GFS": f"{float(vals['GFS']):.1f} {u_f}",
-            "ICON": f"{float(vals['ICON']):.1f} {u_f}",
+            "MetaCast": f"{float(vals['MetaCast']):.1f} {unit_lbl}",
+            "ECMWF": f"{float(vals['ECMWF']):.1f} {unit_lbl}",
+            "GFS": f"{float(vals['GFS']):.1f} {unit_lbl}",
+            "ICON": f"{float(vals['ICON']):.1f} {unit_lbl}",
             "Kazanan": win_txt,
             "MetaCast Farkı": dev_txt,
         })
