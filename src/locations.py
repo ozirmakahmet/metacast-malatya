@@ -12,6 +12,7 @@ gerçek canlı akışta bu istasyonların hepsinin bir feed ID'si vardır.
 """
 
 from dataclasses import dataclass
+import math
 
 
 @dataclass(frozen=True)
@@ -217,6 +218,17 @@ ACTIVE_LOCATIONS: dict[str, LocationConfig] = {
 # gerçek modeli kullanılır (bkz. resolve_to_active_location), asla uydurma veya
 # ortalama bir değer üretilmez.
 DISPLAY_ONLY_LOCATIONS: dict[str, LocationConfig] = {
+    "merkez": LocationConfig(
+        key="merkez",
+        display_name="Malatya Merkez (Battalgazi / Yeşilyurt)",
+        lat=38.3552,
+        lon=38.3095,
+        elevation_m=None,
+        ground_truth_source="none",
+        has_live_feed=False,
+        nearest_active_proxy_key="tulga_ltao",
+        nearest_active_proxy_distance_km=5.2,
+    ),
     "merkez_bolge": LocationConfig(
         key="merkez_bolge",
         display_name="Malatya Merkez (Hürriyet Parkı / Şehir Merkezi)",
@@ -282,3 +294,31 @@ def resolve_to_active_location(key: str) -> LocationConfig:
         f"'{key}' için ne gerçek veri akışı ne de tanımlı bir yakın-istasyon "
         f"proxy'si var. Bu konum için model tahmini üretilemez."
     )
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """İki coğrafi koordinat arasındaki gerçek küresel (Haversine) mesafeyi km cinsinden döndürür."""
+    r_earth = 6371.0
+    dlat = math.radians(float(lat2) - float(lat1))
+    dlon = math.radians(float(lon2) - float(lon1))
+    a = (
+        math.sin(dlat / 2.0) ** 2
+        + math.cos(math.radians(float(lat1)))
+        * math.cos(math.radians(float(lat2)))
+        * math.sin(dlon / 2.0) ** 2
+    )
+    return r_earth * 2.0 * math.asin(min(1.0, math.sqrt(max(0.0, a))))
+
+
+def find_nearest_active_location(lat: float, lon: float) -> tuple[LocationConfig, float]:
+    """Verilen koordinata en yakın aktif (canlı gözlemli) istasyonu ve km mesafesini döndürür."""
+    best_loc: LocationConfig | None = None
+    best_dist = float("inf")
+    for loc in ACTIVE_LOCATIONS.values():
+        dist = haversine_km(lat, lon, loc.lat, loc.lon)
+        if dist < best_dist:
+            best_dist = dist
+            best_loc = loc
+    if best_loc is None:
+        raise RuntimeError("ACTIVE_LOCATIONS boş; en yakın istasyon hesaplanamadı.")
+    return best_loc, round(best_dist, 2)

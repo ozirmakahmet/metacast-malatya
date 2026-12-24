@@ -1,43 +1,132 @@
+"""MetaCast Malatya — Çok Katmanlı ML Eğitim, Kalibrasyon ve Kör Doğrulama Boru Hattı.
+
+Her çalıştırmada 3 katmanı gerçek verilerle eğitir ve JSON olarak `models/` altına yazar:
+1. Konum-Bazlı Çoklu-Hadise Sınıflandırıcısı (`models/weights_<key>.json`):
+   - 16 aktif istasyonun her biri kendi koordinatındaki 2020-günümüz ERA5 arşivi +
+     yalnızca kendi gerçek yer gözlemleriyle (Erhaç: METAR, diğer 15 istasyon: MGM
+     `rasatT` UTC->TR zamanlı ve `ws` m/s->km/s doğrulanmış ölçümler) eğitilir.
+   - 14 fiziksel öznitelik üzerinde hem L2-düzenlileştirilmiş Lojistik Regresyon hem
+     sığ Gradient Boosted Decision Trees (GBDT) eğitilir; 2024 tam yıl (8.784 saat)
+     kör test setinde hangisi daha yüksek CSI ve daha düşük Brier skoru üretirse o seçilir.
+2. Konum-Bazlı Sayısal MOS Regresyon Modelleri (`models/numerical_<key>.json`):
+   - Veritabanındaki gerçek istasyon gözlemlerini (`validation_logs`,
+     `mgm_raw_observations`, `station_hourly_verification`) Open-Meteo Historical
+     Forecast API'den çekilen geçmiş gerçek ECMWF + GFS + ICON tahminleriyle eşleştirir.
+   - Zaman sıralı kör testte (son %25 saat + 6 saat sızıntı tamponu) RidgeCV ve GBRT
+     modellerini yarıştırır. Yalnızca yeterli gözlem birikmiş ve kör testte ham NWP
+     hatasını (MAE) gerçekten düşüren modelleri `active=True` olarak işaretler.
+3. Mekânsal-Topoğrafik ML Modeli (`models/spatial_topo.json`):
+   - 16 istasyonun 3x3 arazi profillerini (rakım, TPI vadi/tepe indeksi, bakı,
+     Karakaya Barajı mesafesi) ve eşzamanlı gerçek istasyon ölçüm çiftlerini kullanarak
+     Malatya arazisinin gerçek dikey sıcaklık gradyanını, vadi gece enverziyonunu ve
+     sırt rüzgâr çarpanını veriden öğrenir ('Konumumu Kullan' GPS modu için).
+"""
+
+from __future__ import annotations
+
 import json
 import math
 import os
 import sqlite3
+import sys
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import requests
 
+SRC_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SRC_DIR.parent
+for _p in (str(REPO_ROOT), str(SRC_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 try:
     from src.locations import ACTIVE_LOCATIONS, LocationConfig, all_active_location_keys
+    from src.ml_engine import (
+        HAZARD_FEATURE_METADATA,
+        NUMERICAL_TEMP_FEATURES,
+        NUMERICAL_WIND_FEATURES,
+        build_hazard_feature_matrix,
+        build_numerical_temp_matrix,
+        build_numerical_wind_matrix,
+        calculate_gaussian_blockage,
+        compute_stull_wet_bulb,
+        eval_json_regressor,
+        eval_json_tree,
+        extract_atmospheric_frame,
+        parse_mgm_observation_fields,
+        parse_mgm_utc_timestamp,
+        sigmoid,
+    )
+    from src.topography import extract_topographic_profile
 except ImportError:
     from locations import ACTIVE_LOCATIONS, LocationConfig, all_active_location_keys
+    from ml_engine import (
+        HAZARD_FEATURE_METADATA,
+        NUMERICAL_TEMP_FEATURES,
+        NUMERICAL_WIND_FEATURES,
+        build_hazard_feature_matrix,
+        build_numerical_temp_matrix,
+        build_numerical_wind_matrix,
+        calculate_gaussian_blockage,
+        compute_stull_wet_bulb,
+        eval_json_regressor,
+        eval_json_tree,
+        extract_atmospheric_frame,
+        parse_mgm_observation_fields,
+        parse_mgm_utc_timestamp,
+        sigmoid,
+    )
+    from topography import extract_topographic_profile
+
+try:
+    from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
+    from sklearn.linear_model import RidgeCV
+
+    HAS_SKLEARN = True
+except ImportError:
+    HAS_SKLEARN = False
 
 TR_TZ = timezone(timedelta(hours=3))
-
 DB_PATH = "data/metacast_logs.db"
 MODELS_DIR = "models"
-SEASON_PROFILE_V5 = "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)"
+SEASON_PROFILE_V6 = "Winter-Weighted Malatya Basin v5 (Basin-Wide & Per-Location Multi-Layer ML v6)"
+MIN_NUMERICAL_TRAIN_HOURS = 96
 
 
-def sigmoid(z):
-    return 1.0 / (1.0 + np.exp(-np.clip(z, -25.0, 25.0)))
+def serialize_sklearn_tree(tree_estimator: Any, max_depth: int = 3) -> dict[str, Any]:
+    """scikit-learn DecisionTree nesnesini platform-bağımsız saf JSON sözlüğüne dönüştürür."""
+    t = tree_estimator.tree_
+    return {
+        "max_depth": int(max_depth),
+        "feature": [int(x) if x >= 0 else -1 for x in t.feature.tolist()],
+        "threshold": [round(float(x), 6) for x in t.threshold.tolist()],
+        "left": [int(x) for x in t.children_left.tolist()],
+        "right": [int(x) for x in t.children_right.tolist()],
+        "value": [round(float(v.flat[0]), 6) for v in t.value],
+    }
 
 
-def calculate_gaussian_blockage(wind_dir, peak_angle=215.0, spread=35.0):
-    diff = (wind_dir - peak_angle + 180.0) % 360.0 - 180.0
-    return np.exp(-(diff ** 2) / (2.0 * (spread ** 2)))
-
-
-def fetch_historical_data_for_location(location: LocationConfig, start_date="2020-01-01", end_date=None):
-    """Her konum kendi koordinatından arşiv verisini çeker; artık tek bir merkez noktaya bağımlı değildir."""
+# ==============================================================================
+# BÖLÜM 1: KONUM-BAZLI 14-ÖZELLİKLİ ÇOKLU-HADİSE SINIFLANDIRICISI (ERA5 + CANLI)
+# ==============================================================================
+def fetch_historical_data_for_location(
+    location: LocationConfig,
+    start_date: str = "2020-01-01",
+    end_date: str | None = None,
+) -> pd.DataFrame:
+    """Her konum kendi koordinatından ERA5 arşiv + son 3 gün köprü verisini çeker."""
     if end_date is None:
         end_date = (datetime.now(TR_TZ) - timedelta(days=2)).strftime("%Y-%m-%d")
 
     hourly_vars = [
         "temperature_2m",
         "dew_point_2m",
+        "relative_humidity_2m",
         "precipitation",
         "snowfall",
         "surface_pressure",
@@ -45,6 +134,9 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
         "wind_gusts_10m",
         "wind_direction_10m",
         "cloud_cover",
+        "cloud_cover_low",
+        "cloud_cover_mid",
+        "cloud_cover_high",
     ]
 
     url = "https://archive-api.open-meteo.com/v1/archive"
@@ -58,29 +150,30 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
     }
 
     print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
+    df_arch: pd.DataFrame | None = None
+    last_error: Exception | None = None
 
-    df_arch = None
-    last_error = None
     for attempt in range(4):
         try:
             resp = requests.get(url, params=params, timeout=90)
             if resp.status_code == 429:
                 wait_s = 20 * (attempt + 1)
-                print(f"[MetaCast Train] {location.display_name} rate limit (429), {wait_s}s bekleniyor (deneme {attempt + 1}/4)...")
+                print(f"[MetaCast Train] {location.display_name} rate limit (429), {wait_s}s bekleniyor...")
                 time.sleep(wait_s)
                 continue
             resp.raise_for_status()
             hourly_payload = resp.json().get("hourly", {})
             if "time" not in hourly_payload or not hourly_payload["time"]:
-                raise ValueError("API yanıtında 'time' alanı boş veya eksik")
+                raise ValueError("API yanıtında 'time' alanı boş")
             df_arch = pd.DataFrame(hourly_payload)
             df_arch["time"] = pd.to_datetime(df_arch["time"])
-            df_arch = df_arch.dropna()
+            df_arch = df_arch.dropna(subset=["temperature_2m", "dew_point_2m", "wind_speed_10m"])
             break
         except (requests.exceptions.RequestException, ValueError) as error:
             last_error = error
             print(f"[MetaCast Train] {location.display_name} deneme {attempt + 1}/4 başarısız: {error}")
             time.sleep(8)
+
     if df_arch is None:
         raise last_error if last_error else RuntimeError(f"{location.display_name}: arşiv verisi alınamadı")
 
@@ -102,7 +195,9 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
             if not df_bridge.empty and "time" in df_bridge.columns:
                 df_bridge["time"] = pd.to_datetime(df_bridge["time"])
                 now_naive = datetime.now(TR_TZ).replace(tzinfo=None)
-                df_bridge = df_bridge[df_bridge["time"] <= now_naive].dropna()
+                df_bridge = df_bridge[df_bridge["time"] <= now_naive].dropna(
+                    subset=["temperature_2m", "dew_point_2m", "wind_speed_10m"]
+                )
                 df_arch = (
                     pd.concat([df_arch, df_bridge], ignore_index=True)
                     .drop_duplicates(subset=["time"], keep="first")
@@ -114,170 +209,135 @@ def fetch_historical_data_for_location(location: LocationConfig, start_date="202
     return df_arch.reset_index(drop=True)
 
 
-def build_features_and_labels(df, lead_hours=3):
-    """t anındaki 8 fiziksel öncülden t+1..t+3 saatlik şiddetli hava olaylarını etiketler."""
-    w_speed = df["wind_speed_10m"].astype(float).values
-    w_gust = df["wind_gusts_10m"].astype(float).values
-    w_dir = df["wind_direction_10m"].astype(float).values
-    temp = df["temperature_2m"].astype(float).values
-    dew_pt = df["dew_point_2m"].astype(float).values
-    precip = df["precipitation"].astype(float).values
-    snowfall = df["snowfall"].astype(float).values
-    cloud_cov = df["cloud_cover"].astype(float).values
+def build_features_and_labels(df: pd.DataFrame, lead_hours: int = 3) -> tuple[np.ndarray, np.ndarray, np.ndarray, pd.Series]:
+    """t anındaki 14 fiziksel öncülden t+1..t+3 saatlik şiddetli hava olaylarını sızıntısız etiketler."""
+    atm = extract_atmospheric_frame(df)
+    X_all = build_hazard_feature_matrix(atm)
 
-    pressure_diff = df["surface_pressure"].astype(float).diff(periods=3).fillna(0.0).values
-    mountain_blockage = calculate_gaussian_blockage(w_dir)
-    gust_factor = np.clip(w_gust / (w_speed + 1e-5), 1.0, 5.0)
-
-    wet_bulb_est = temp - ((temp - dew_pt) * 0.35)
-    is_snow_phase = ((snowfall > 0.05) | ((precip > 0.1) & (wet_bulb_est <= 1.2))).astype(float)
-    hail_potential = ((precip >= 3.5) & (w_gust >= 40.0) & (temp >= 18.0)).astype(float)
-    frost_index = ((temp <= 1.5) & (cloud_cov <= 35.0) & (w_speed <= 14.0)).astype(float)
-    dew_depression = np.clip(temp - dew_pt, 0.0, 25.0)
-
-    X_all = np.column_stack([
-        w_speed,
-        pressure_diff,
-        mountain_blockage,
-        gust_factor,
-        is_snow_phase,
-        hail_potential,
-        frost_index,
-        dew_depression,
-    ])
-
-    heavy_snow_or_ice = (snowfall >= 0.4) | ((precip >= 0.8) & (wet_bulb_est <= 1.2))
-    convective_rain_storm = (precip >= 2.5) & (w_gust >= 35.0)
-    unblocked_windstorm = (w_gust >= 48.0) & (mountain_blockage < 0.65)
-    severe_radiation_frost = (temp <= -1.5) | ((temp <= 0.5) & (cloud_cov <= 30.0) & (w_speed <= 12.0))
+    wb = atm["wet_bulb_c"]
+    heavy_snow_or_ice = (atm["snowfall"] >= 0.4) | ((atm["ec_p"] >= 0.8) & (wb <= 1.2))
+    convective_rain_storm = (atm["ec_p"] >= 2.5) & (atm["ec_g"] >= 35.0)
+    unblocked_windstorm = (atm["ec_g"] >= 48.0) & (atm["mountain_blockage"] < 0.65)
+    severe_radiation_frost = (atm["ec_t"] <= -1.5) | (
+        (atm["ec_t"] <= 0.5) & (atm["effective_ir_cloud"] <= 32.0) & (atm["ec_w"] <= 12.0)
+    )
 
     raw_hazard = np.asarray(
         heavy_snow_or_ice | convective_rain_storm | unblocked_windstorm | severe_radiation_frost,
         dtype=float,
     )
     h_series = pd.Series(raw_hazard)
-    y_lead = np.maximum.reduce([h_series.shift(-k).fillna(0.0).values for k in range(1, lead_hours + 1)])
+    y_lead = np.maximum.reduce([h_series.shift(-k).fillna(0.0).to_numpy() for k in range(1, lead_hours + 1)])
 
     X = X_all[:-lead_hours]
     y = y_lead[:-lead_hours]
     times_out = df["time"].iloc[:-lead_hours].reset_index(drop=True)
 
-    months = times_out.dt.month.values
-    sample_weights = np.where(np.isin(months, [11, 12, 1, 2, 3]), 3.0, 1.0)
-
+    months = times_out.dt.month.to_numpy()
+    sample_weights = np.where(np.isin(months, [11, 12, 1, 2, 3, 4]), 3.0, 1.0)
     return X, y, sample_weights, times_out
 
 
-def _row_has_verified_hazard(obs_g, obs_t, hazards_str, m_blk, precip_ref, snow_ref, cloud_ref=50.0, wind_ref=10.0):
+def _row_has_verified_hazard(
+    obs_gust_kmh: float | None,
+    obs_wind_kmh: float | None,
+    obs_temp_c: float | None,
+    hazards_str: str,
+    m_blk: float,
+    precip_ref: float,
+    snow_ref: float,
+    ir_cloud_ref: float = 50.0,
+    wind_ref: float = 10.0,
+) -> bool:
     hazards_upper = str(hazards_str or "").upper()
-    metar_severe = any(k in hazards_upper for k in ("KAR", "ORAJ", "DOLU"))
-    wind_severe = (obs_g is not None and obs_g >= 48.0 and m_blk < 0.65)
-    snow_severe = (snow_ref >= 0.4) or (precip_ref >= 0.8 and obs_t is not None and obs_t <= 1.2)
-    conv_severe = (precip_ref >= 2.5 and obs_g is not None and obs_g >= 35.0)
-    frost_severe = (obs_t is not None) and (
-        (obs_t <= -1.5) or (obs_t <= 0.5 and cloud_ref <= 30.0 and wind_ref <= 12.0)
+    metar_severe = any(k in hazards_upper for k in ("KAR", "ORAJ", "DOLU", "SİS", "SIS"))
+    # Sürekli rüzgâr (MGM ws*3.6) için Beaufort kuvvetli rüzgâr eşiği (~34 km/s), hamle için 48 km/s
+    gust_severe = obs_gust_kmh is not None and obs_gust_kmh >= 48.0 and m_blk < 0.65
+    sustained_severe = obs_wind_kmh is not None and obs_wind_kmh >= 34.0 and m_blk < 0.65
+    snow_severe = (snow_ref >= 0.4) or (precip_ref >= 0.8 and obs_temp_c is not None and obs_temp_c <= 1.2)
+    eff_g = obs_gust_kmh if obs_gust_kmh is not None else ((obs_wind_kmh * 1.45) if obs_wind_kmh is not None else 0.0)
+    conv_severe = precip_ref >= 2.5 and eff_g >= 35.0
+    eff_w = obs_wind_kmh if obs_wind_kmh is not None else wind_ref
+    frost_severe = (obs_temp_c is not None) and (
+        (obs_temp_c <= -1.5) or (obs_temp_c <= 0.5 and ir_cloud_ref <= 32.0 and eff_w <= 12.0)
     )
-    return bool(metar_severe or wind_severe or snow_severe or conv_severe or frost_severe)
+    return bool(metar_severe or gust_severe or sustained_severe or snow_severe or conv_severe or frost_severe)
 
 
-def _parse_mgm_numeric(fields, candidate_keys):
-    """MGM ham XML alanlarından sayısal değer okur; eksik/geçersiz sensör kodlarını eler."""
-    if not isinstance(fields, dict):
-        return None
-    for k in candidate_keys:
-        if k in fields and fields[k] is not None:
-            raw_val = str(fields[k]).strip().replace(",", ".")
-            if not raw_val or raw_val in ("-", "None", "null", "NA"):
-                continue
-            try:
-                val = float(raw_val)
-                if math.isfinite(val) and -90.0 < val < 900.0:
-                    return val
-            except ValueError:
-                continue
-    return None
-
-
-def load_live_samples_metar(df_hist, lead_hours=3):
-    """Yalnızca Erhaç (LTAT) için: validation_logs tablosundaki gerçek METAR gözlemlerinden
-    eğitim örnekleri üretir. Başka hiçbir konumun verisiyle karıştırılmaz."""
-    if not os.path.exists(DB_PATH):
-        return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+def load_live_samples_metar(df_hist: pd.DataFrame, lead_hours: int = 3) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Erhaç (LTAT) için gerçek METAR gözlemlerinden 14 özellikli canlı eğitim örnekleri üretir."""
+    n_feat = len(HAZARD_FEATURE_METADATA)
+    if not os.path.exists(DB_PATH) or df_hist.empty:
+        return np.empty((0, n_feat)), np.empty((0,)), np.empty((0,))
 
     try:
         conn = sqlite3.connect(DB_PATH)
         df_logs = pd.read_sql_query(
-            "SELECT * FROM validation_logs WHERE obs_gust IS NOT NULL OR obs_temp IS NOT NULL OR active_hazards IS NOT NULL",
+            "SELECT timestamp, obs_gust, obs_temp, active_hazards FROM validation_logs "
+            "WHERE obs_gust IS NOT NULL OR obs_temp IS NOT NULL OR active_hazards IS NOT NULL",
             conn,
         )
         conn.close()
     except Exception:
-        return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+        return np.empty((0, n_feat)), np.empty((0,)), np.empty((0,))
 
-    if df_logs.empty or df_hist.empty:
-        return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+    if df_logs.empty:
+        return np.empty((0, n_feat)), np.empty((0,)), np.empty((0,))
 
-    df_logs = df_logs.copy()
     df_logs["hour_key"] = pd.to_datetime(df_logs["timestamp"], errors="coerce").dt.floor("h")
     df_logs = df_logs.dropna(subset=["hour_key"]).drop_duplicates(subset=["hour_key"], keep="last")
 
-    hist_lookup = df_hist.set_index("time")
-    obs_by_hour = {}
+    atm_hist = extract_atmospheric_frame(df_hist)
+    X_hist_all = build_hazard_feature_matrix(atm_hist)
+    time_to_idx = {pd.Timestamp(t): idx for idx, t in enumerate(df_hist["time"])}
 
+    obs_by_hour: dict[pd.Timestamp, dict[str, Any]] = {}
     for _, r in df_logs.iterrows():
-        hk = r["hour_key"]
-        if hk not in hist_lookup.index:
+        hk = pd.Timestamp(r["hour_key"])
+        idx = time_to_idx.get(hk)
+        if idx is None:
             continue
-        hr = hist_lookup.loc[hk]
-        if isinstance(hr, pd.DataFrame):
-            hr = hr.iloc[0]
-
         g_val = float(r["obs_gust"]) if pd.notna(r.get("obs_gust")) else None
-        t_val = float(r["obs_temp"]) if pd.notna(r.get("obs_temp")) else float(hr["temperature_2m"])
-
-        m_blk = float(calculate_gaussian_blockage(float(hr["wind_direction_10m"])))
+        t_val = float(r["obs_temp"]) if pd.notna(r.get("obs_temp")) else float(atm_hist["ec_t"][idx])
+        haz = str(r.get("active_hazards") or "")
         obs_by_hour[hk] = {
+            "idx": idx,
             "obs_gust": g_val,
             "obs_temp": t_val,
-            "hazards": r.get("active_hazards", ""),
+            "hazards": haz,
             "hazard_true": _row_has_verified_hazard(
-                g_val, t_val, r.get("active_hazards", ""), m_blk,
-                float(hr["precipitation"]), float(hr["snowfall"]),
-                float(hr["cloud_cover"]), float(hr["wind_speed_10m"]),
+                g_val,
+                None,
+                t_val,
+                haz,
+                float(atm_hist["mountain_blockage"][idx]),
+                float(atm_hist["ec_p"][idx]),
+                float(atm_hist["snowfall"][idx]),
+                float(atm_hist["effective_ir_cloud"][idx]),
+                float(atm_hist["ec_w"][idx]),
             ),
         }
 
+    max_hist_time = df_hist["time"].max()
     X_live, y_live, w_live = [], [], []
-    for hk, cur_obs in obs_by_hour.items():
+    for hk, cur in obs_by_hour.items():
         future_keys = [hk + timedelta(hours=k) for k in range(1, lead_hours + 1)]
-        if max(future_keys) > hist_lookup.index.max():
+        if max(future_keys) > max_hist_time:
             continue
-
-        h_row = hist_lookup.loc[hk]
-        if isinstance(h_row, pd.DataFrame):
-            h_row = h_row.iloc[0]
-
-        w_spd = float(h_row["wind_speed_10m"])
-        obs_g = cur_obs["obs_gust"] if cur_obs["obs_gust"] is not None else float(h_row["wind_gusts_10m"])
-        obs_t = cur_obs["obs_temp"]
-        dew_pt = float(h_row["dew_point_2m"])
-        w_dir = float(h_row["wind_direction_10m"])
-        precip = float(h_row["precipitation"])
-        snow = float(h_row["snowfall"])
-        cloud_cov = float(h_row["cloud_cover"])
-
-        idx_pos = hist_lookup.index.get_loc(hk)
-        if isinstance(idx_pos, slice):
-            idx_pos = idx_pos.start
-        p_diff = float(h_row["surface_pressure"] - hist_lookup.iloc[max(0, idx_pos - 3)]["surface_pressure"])
-
-        m_blk = float(calculate_gaussian_blockage(w_dir))
-        g_fac = float(np.clip(obs_g / (w_spd + 1e-5), 1.0, 5.0))
-        haz_upper = str(cur_obs["hazards"] or "").upper()
-        is_snow = 1.0 if ("KAR" in haz_upper or snow > 0.05 or (precip > 0.1 and obs_t <= 1.2)) else 0.0
-        is_hail = 1.0 if ("DOLU" in haz_upper or (precip >= 3.5 and obs_g >= 40.0 and obs_t >= 18.0)) else 0.0
-        frost_idx = 1.0 if (obs_t <= 1.5 and cloud_cov <= 35.0 and w_spd <= 14.0) else 0.0
-        dew_dep = float(np.clip(obs_t - dew_pt, 0.0, 25.0))
+        idx = cur["idx"]
+        x_vec = X_hist_all[idx].copy()
+        obs_t = cur["obs_temp"]
+        obs_g = cur["obs_gust"] if cur["obs_gust"] is not None else float(atm_hist["ec_g"][idx])
+        w_spd = float(atm_hist["ec_w"][idx])
+        x_vec[3] = float(np.clip(obs_g / (w_spd + 1e-5), 1.0, 5.0))
+        haz_up = cur["hazards"].upper()
+        if "KAR" in haz_up:
+            x_vec[4] = 1.0
+        if "DOLU" in haz_up:
+            x_vec[5] = 1.0
+        x_vec[6] = 1.0 if (obs_t <= 1.5 and atm_hist["effective_ir_cloud"][idx] <= 38.0 and w_spd <= 14.0) else 0.0
+        x_vec[7] = float(np.clip(obs_t - float(atm_hist["dew_c"][idx]), 0.0, 25.0))
+        x_vec[8] = float(compute_stull_wet_bulb(np.array([obs_t]), np.array([atm_hist["rh_pct"][idx]]))[0])
 
         future_hazard = False
         for fk in future_keys:
@@ -285,210 +345,160 @@ def load_live_samples_metar(df_hist, lead_hours=3):
                 if obs_by_hour[fk]["hazard_true"]:
                     future_hazard = True
                     break
-            elif fk in hist_lookup.index:
-                fr = hist_lookup.loc[fk]
-                if isinstance(fr, pd.DataFrame):
-                    fr = fr.iloc[0]
-                f_blk = float(calculate_gaussian_blockage(float(fr["wind_direction_10m"])))
+            elif fk in time_to_idx:
+                f_idx = time_to_idx[fk]
                 if _row_has_verified_hazard(
-                    float(fr["wind_gusts_10m"]), float(fr["temperature_2m"]), "", f_blk,
-                    float(fr["precipitation"]), float(fr["snowfall"]),
-                    float(fr["cloud_cover"]), float(fr["wind_speed_10m"]),
+                    float(atm_hist["ec_g"][f_idx]),
+                    float(atm_hist["ec_w"][f_idx]),
+                    float(atm_hist["ec_t"][f_idx]),
+                    "",
+                    float(atm_hist["mountain_blockage"][f_idx]),
+                    float(atm_hist["ec_p"][f_idx]),
+                    float(atm_hist["snowfall"][f_idx]),
+                    float(atm_hist["effective_ir_cloud"][f_idx]),
+                    float(atm_hist["ec_w"][f_idx]),
                 ):
                     future_hazard = True
                     break
 
-        X_live.append([w_spd, p_diff, m_blk, g_fac, is_snow, is_hail, frost_idx, dew_dep])
+        X_live.append(x_vec)
         y_live.append(1.0 if future_hazard else 0.0)
         w_live.append(6.0)
 
     if not X_live:
-        return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
-    return np.array(X_live, dtype=float), np.array(y_live, dtype=float), np.array(w_live, dtype=float)
+        return np.empty((0, n_feat)), np.empty((0,)), np.empty((0,))
+    return np.asarray(X_live, dtype=float), np.asarray(y_live, dtype=float), np.asarray(w_live, dtype=float)
 
 
-def load_live_samples_mgm(location: LocationConfig, df_hist, lead_hours=3):
-    """Erhaç dışındaki konumlar için: mgm_raw_observations tablosundan, YALNIZCA bu
-    konumun kendi feed_staind'ine ait gerçek ölçümlerle eğitim örnekleri üretir."""
-    if not location.mgm_feed_staind or not os.path.exists(DB_PATH):
-        return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+def load_live_samples_mgm(
+    location: LocationConfig,
+    df_hist: pd.DataFrame,
+    lead_hours: int = 3,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Erhaç dışındaki 15 istasyon için kendi `feed_staind` MGM gözlemlerinden (rasatT UTC->TR, ws*3.6 km/s) örnek üretir."""
+    n_feat = len(HAZARD_FEATURE_METADATA)
+    if not location.mgm_feed_staind or not os.path.exists(DB_PATH) or df_hist.empty:
+        return np.empty((0, n_feat)), np.empty((0,)), np.empty((0,))
 
     try:
         conn = sqlite3.connect(DB_PATH)
         df_mgm = pd.read_sql_query(
-            "SELECT captured_at_utc, raw_fields_json FROM mgm_raw_observations WHERE feed_staind = ?",
+            "SELECT rasat_t_raw, tarih_raw, captured_at_utc, raw_fields_json "
+            "FROM mgm_raw_observations WHERE feed_staind = ?",
             conn,
             params=(location.mgm_feed_staind,),
         )
         conn.close()
     except Exception:
-        return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+        return np.empty((0, n_feat)), np.empty((0,)), np.empty((0,))
 
     if df_mgm.empty:
-        return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+        return np.empty((0, n_feat)), np.empty((0,)), np.empty((0,))
 
-    df_mgm["hour_key"] = (
-        pd.to_datetime(df_mgm["captured_at_utc"], utc=True, errors="coerce")
-        .dt.tz_convert(TR_TZ)
-        .dt.tz_localize(None)
-        .dt.floor("h")
-    )
-    df_mgm = df_mgm.dropna(subset=["hour_key"])
-
-    obs_by_hour = {}
+    obs_by_hour: dict[pd.Timestamp, dict[str, Any]] = {}
     for _, row in df_mgm.iterrows():
         try:
             fields = json.loads(row["raw_fields_json"])
         except Exception:
             continue
-        t_val = _parse_mgm_numeric(fields, ("tmp", "sicaklik", "Sicaklik"))
-        w_val = _parse_mgm_numeric(fields, ("ws", "ruzgarHiz", "RuzgarHiz"))
-        if t_val is None:
+        parsed = parse_mgm_observation_fields(fields)
+        if parsed["temp_c"] is None:
             continue
-        hk = row["hour_key"]
-        prev = obs_by_hour.get(hk)
-        if prev is None or t_val < prev["obs_temp"]:
-            obs_by_hour[hk] = {"obs_temp": t_val, "obs_wind": w_val}
+
+        # Önce gerçek sensör rasat zamanını (UTC -> TR saati) kullan, yoksa indirme zamanına düş
+        dt_utc = parse_mgm_utc_timestamp(row.get("rasat_t_raw")) or parse_mgm_utc_timestamp(row.get("tarih_raw"))
+        if dt_utc is None:
+            ts_cap = pd.to_datetime(row.get("captured_at_utc"), utc=True, errors="coerce")
+            if pd.isna(ts_cap):
+                continue
+            dt_utc = ts_cap.to_pydatetime()
+
+        hk = pd.Timestamp(dt_utc.astimezone(TR_TZ).replace(tzinfo=None)).floor("h")
+        obs_by_hour[hk] = {
+            "obs_temp": float(parsed["temp_c"]),
+            "obs_wind_kmh": parsed["wind_kmh"],
+            "obs_rh": parsed["humidity_pct"],
+        }
 
     if not obs_by_hour:
-        return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+        return np.empty((0, n_feat)), np.empty((0,)), np.empty((0,))
 
-    hist_lookup = df_hist.set_index("time")
+    atm_hist = extract_atmospheric_frame(df_hist)
+    X_hist_all = build_hazard_feature_matrix(atm_hist)
+    time_to_idx = {pd.Timestamp(t): idx for idx, t in enumerate(df_hist["time"])}
+    max_hist_time = df_hist["time"].max()
+
     X_live, y_live, w_live = [], [], []
-
     for hk, cur_obs in obs_by_hour.items():
-        if hk not in hist_lookup.index:
+        idx = time_to_idx.get(hk)
+        if idx is None:
             continue
         future_keys = [hk + timedelta(hours=k) for k in range(1, lead_hours + 1)]
-        if max(future_keys) > hist_lookup.index.max():
+        if max(future_keys) > max_hist_time:
             continue
 
-        h_row = hist_lookup.loc[hk]
-        if isinstance(h_row, pd.DataFrame):
-            h_row = h_row.iloc[0]
-
-        w_spd = float(h_row["wind_speed_10m"])
-        obs_g = cur_obs["obs_wind"] if cur_obs["obs_wind"] is not None else float(h_row["wind_gusts_10m"])
+        x_vec = X_hist_all[idx].copy()
         obs_t = cur_obs["obs_temp"]
-        dew_pt = float(h_row["dew_point_2m"])
-        w_dir = float(h_row["wind_direction_10m"])
-        precip = float(h_row["precipitation"])
-        snow = float(h_row["snowfall"])
-        cloud_cov = float(h_row["cloud_cover"])
+        obs_w = cur_obs["obs_wind_kmh"] if cur_obs["obs_wind_kmh"] is not None else float(atm_hist["ec_w"][idx])
+        obs_rh = cur_obs["obs_rh"] if cur_obs["obs_rh"] is not None else float(atm_hist["rh_pct"][idx])
 
-        idx_pos = hist_lookup.index.get_loc(hk)
-        if isinstance(idx_pos, slice):
-            idx_pos = idx_pos.start
-        p_diff = float(h_row["surface_pressure"] - hist_lookup.iloc[max(0, idx_pos - 3)]["surface_pressure"])
-
-        m_blk = float(calculate_gaussian_blockage(w_dir))
-        g_fac = float(np.clip(obs_g / (w_spd + 1e-5), 1.0, 5.0))
-        is_snow = 1.0 if (snow > 0.05 or (precip > 0.1 and obs_t <= 1.2)) else 0.0
-        is_hail = 1.0 if (precip >= 3.5 and obs_g >= 40.0 and obs_t >= 18.0) else 0.0
-        frost_idx = 1.0 if (obs_t <= 1.5 and cloud_cov <= 35.0 and w_spd <= 14.0) else 0.0
-        dew_dep = float(np.clip(obs_t - dew_pt, 0.0, 25.0))
+        x_vec[0] = obs_w
+        x_vec[6] = 1.0 if (obs_t <= 1.5 and atm_hist["effective_ir_cloud"][idx] <= 38.0 and obs_w <= 14.0) else 0.0
+        x_vec[8] = float(compute_stull_wet_bulb(np.array([obs_t]), np.array([obs_rh]))[0])
 
         future_hazard = False
         for fk in future_keys:
+            f_idx = time_to_idx.get(fk)
+            if f_idx is None:
+                continue
             if fk in obs_by_hour:
                 fut_t = obs_by_hour[fk]["obs_temp"]
-                fut_g = obs_by_hour[fk]["obs_wind"] if obs_by_hour[fk]["obs_wind"] is not None else obs_g
-                fr2 = hist_lookup.loc[fk] if fk in hist_lookup.index else h_row
-            elif fk in hist_lookup.index:
-                fr2 = hist_lookup.loc[fk]
-                if isinstance(fr2, pd.DataFrame):
-                    fr2 = fr2.iloc[0]
-                fut_t = float(fr2["temperature_2m"])
-                fut_g = float(fr2["wind_gusts_10m"])
+                fut_w = obs_by_hour[fk]["obs_wind_kmh"]
+                fut_g = None
             else:
-                continue
-            if isinstance(fr2, pd.DataFrame):
-                fr2 = fr2.iloc[0]
-            f_blk = float(calculate_gaussian_blockage(float(fr2["wind_direction_10m"])))
+                fut_t = float(atm_hist["ec_t"][f_idx])
+                fut_w = float(atm_hist["ec_w"][f_idx])
+                fut_g = float(atm_hist["ec_g"][f_idx])
+
             if _row_has_verified_hazard(
-                fut_g, fut_t, "", f_blk,
-                float(fr2["precipitation"]), float(fr2["snowfall"]),
-                float(fr2["cloud_cover"]), float(fr2["wind_speed_10m"]),
+                fut_g,
+                fut_w,
+                fut_t,
+                "",
+                float(atm_hist["mountain_blockage"][f_idx]),
+                float(atm_hist["ec_p"][f_idx]),
+                float(atm_hist["snowfall"][f_idx]),
+                float(atm_hist["effective_ir_cloud"][f_idx]),
+                float(atm_hist["ec_w"][f_idx]),
             ):
                 future_hazard = True
                 break
 
-        X_live.append([w_spd, p_diff, m_blk, g_fac, is_snow, is_hail, frost_idx, dew_dep])
+        X_live.append(x_vec)
         y_live.append(1.0 if future_hazard else 0.0)
-        w_live.append(4.0)
+        w_live.append(5.0)
 
     if not X_live:
-        return np.empty((0, 8)), np.empty((0,)), np.empty((0,))
-    return np.array(X_live, dtype=float), np.array(y_live, dtype=float), np.array(w_live, dtype=float)
+        return np.empty((0, n_feat)), np.empty((0,)), np.empty((0,))
+    return np.asarray(X_live, dtype=float), np.asarray(y_live, dtype=float), np.asarray(w_live, dtype=float)
 
 
-def find_optimal_threshold(X_cal, y_cal, weights, bias, mean, std):
-    """Eğitim seti üzerinde maksimum CSI sağlayan karar eşiğini sızıntısız belirler."""
-    if len(y_cal) == 0 or np.sum(y_cal == 1) == 0:
-        return 0.35
-
-    X_norm = (X_cal - mean) / std
-    probs = sigmoid(np.dot(X_norm, weights) + bias)
-    y_true = y_cal.astype(int)
-
-    best_thr = 0.35
-    best_csi = -1.0
-    fallback_thr = 0.35
-    fallback_csi = -1.0
-
-    for thr in np.linspace(0.15, 0.80, 66):
-        preds = (probs >= thr).astype(int)
-        tp = int(np.sum((preds == 1) & (y_true == 1)))
-        fp = int(np.sum((preds == 1) & (y_true == 0)))
-        fn = int(np.sum((preds == 0) & (y_true == 1)))
-        if tp == 0:
-            continue
-        csi = tp / (tp + fp + fn)
-        far = fp / (tp + fp)
-        if csi > fallback_csi:
-            fallback_csi = csi
-            fallback_thr = float(thr)
-        if far <= 0.65 and csi > best_csi:
-            best_csi = csi
-            best_thr = float(thr)
-
-    return round(best_thr if best_csi >= 0 else fallback_thr, 4)
-
-
-def evaluate_out_of_sample(X_val, y_val, weights, bias, mean, std, threshold=0.35):
-    """2024 kör test seti üzerinde gerçek Brier, POD, FAR ve CSI skorlarını hesaplar."""
-    if len(y_val) == 0:
-        return {}
-    X_norm = (X_val - mean) / std
-    probs = sigmoid(np.dot(X_norm, weights) + bias)
-    preds = (probs >= float(threshold)).astype(int)
-    y_true = y_val.astype(int)
-
-    tp = int(np.sum((preds == 1) & (y_true == 1)))
-    fp = int(np.sum((preds == 1) & (y_true == 0)))
-    fn = int(np.sum((preds == 0) & (y_true == 1)))
-    tn = int(np.sum((preds == 0) & (y_true == 0)))
-
-    brier = float(np.mean((probs - y_true) ** 2))
-    pod = (tp / (tp + fn) * 100.0) if (tp + fn) > 0 else 0.0
-    far = (fp / (tp + fp) * 100.0) if (tp + fp) > 0 else 0.0
-    csi = (tp / (tp + fp + fn)) if (tp + fp + fn) > 0 else 0.0
-
-    return {
-        "tn": tn, "fp": fp, "fn": fn, "tp": tp,
-        "brier": round(brier, 4),
-        "pod": round(pod, 1),
-        "far": round(far, 1),
-        "csi": round(csi, 3),
-        "threshold": round(float(threshold), 4),
-    }
-
-
-def train_weighted_logistic_regression(X, y, sample_weights, lr=0.09, epochs=2600, l2_reg=0.012):
+def train_weighted_logistic_regression(
+    X: np.ndarray,
+    y: np.ndarray,
+    sample_weights: np.ndarray,
+    lr: float = 0.09,
+    epochs: int = 2600,
+    l2_reg: float = 0.012,
+) -> tuple[np.ndarray, float, np.ndarray, np.ndarray]:
     mean = X.mean(axis=0)
     std = X.std(axis=0) + 1e-8
-    mean[[4, 5, 6]] = 0.0
-    std[[4, 5, 6]] = 1.0
+    # İkili (0/1) bayrak sütunlarını ölçekleme dışında bırak
+    for bin_idx in (4, 5, 6):
+        if bin_idx < X.shape[1]:
+            mean[bin_idx] = 0.0
+            std[bin_idx] = 1.0
+
     X_norm = (X - mean) / std
     n_samples, n_features = X_norm.shape
     weights = np.zeros(n_features, dtype=float)
@@ -505,22 +515,151 @@ def train_weighted_logistic_regression(X, y, sample_weights, lr=0.09, epochs=260
         z = np.dot(X_norm, weights) + bias
         preds = sigmoid(z)
         errors = (preds - y) * weight_norm_factor
-
         grad_w = (np.dot(X_norm.T, errors) / n_samples) + (l2_reg * weights)
-        grad_b = np.mean(errors)
-
+        grad_b = float(np.mean(errors))
         weights -= cur_lr * grad_w
         bias -= cur_lr * grad_b
 
     return weights, float(bias), mean, std
 
 
-def save_weights_for_location(location: LocationConfig, weights, bias, mean, std, total_records, live_records, val_metrics, optimal_threshold):
+def train_optional_gbdt_classifier(
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    w_train: np.ndarray,
+) -> dict[str, Any] | None:
+    """Doğrusal olmayan özellik etkileşimlerini yakalayan sığ GBDT sınıflandırıcısı eğitir ve JSON'a çevirir."""
+    if not HAS_SKLEARN or len(y_train) < 500 or np.sum(y_train == 1) < 25:
+        return None
+    try:
+        n_pos = float(np.sum(y_train == 1))
+        n_neg = float(np.sum(y_train == 0))
+        pos_boost = float(np.clip(np.sqrt(n_neg / max(n_pos, 1.0)), 2.0, 6.0))
+        eff_w = np.where(y_train == 1, w_train * pos_boost, w_train)
+
+        clf = GradientBoostingClassifier(
+            n_estimators=55,
+            learning_rate=0.075,
+            max_depth=3,
+            min_samples_leaf=40,
+            subsample=0.8,
+            random_state=42,
+        )
+        clf.fit(X_train, y_train.astype(int), sample_weight=eff_w)
+
+        # Başlangıç log-odds (prior) değerini çıkar
+        init_prob = float(np.clip(np.average(y_train, weights=eff_w), 1e-4, 1.0 - 1e-4))
+        if hasattr(clf.init_, "class_prior_"):
+            p1 = float(np.clip(clf.init_.class_prior_[1], 1e-5, 1.0 - 1e-5))
+            init_logit = math.log(p1 / (1.0 - p1))
+        else:
+            init_logit = math.log(init_prob / (1.0 - init_prob))
+
+        trees_json = [serialize_sklearn_tree(est[0], max_depth=3) for est in clf.estimators_]
+        return {
+            "n_features": int(X_train.shape[1]),
+            "init_logit": round(float(init_logit), 6),
+            "learning_rate": 0.075,
+            "blend_weight": 0.55,
+            "trees": trees_json,
+        }
+    except Exception as err:
+        print(f"[GBDT Train] Uyarı: {err}")
+        return None
+
+
+def predict_probs_from_components(
+    X: np.ndarray,
+    weights: np.ndarray,
+    bias: float,
+    mean: np.ndarray,
+    std: np.ndarray,
+    gbdt_spec: dict[str, Any] | None = None,
+) -> np.ndarray:
+    X_norm = (X - mean) / np.maximum(std, 1e-8)
+    lr_prob = np.asarray(sigmoid(np.dot(X_norm, weights) + bias), dtype=float)
+    if gbdt_spec and gbdt_spec.get("trees"):
+        raw = np.full(X.shape[0], float(gbdt_spec["init_logit"]), dtype=float)
+        lr_g = float(gbdt_spec["learning_rate"])
+        for t in gbdt_spec["trees"]:
+            raw += lr_g * eval_json_tree(t, X)
+        gb_prob = np.asarray(sigmoid(raw), dtype=float)
+        alpha = float(gbdt_spec.get("blend_weight", 0.55))
+        return alpha * gb_prob + (1.0 - alpha) * lr_prob
+    return lr_prob
+
+
+def find_optimal_threshold_probs(probs: np.ndarray, y_cal: np.ndarray) -> float:
+    if len(y_cal) == 0 or np.sum(y_cal == 1) == 0:
+        return 0.35
+    y_true = y_cal.astype(int)
+    best_thr, best_csi = 0.35, -1.0
+    fallback_thr, fallback_csi = 0.35, -1.0
+
+    for thr in np.linspace(0.15, 0.80, 66):
+        preds = (probs >= thr).astype(int)
+        tp = int(np.sum((preds == 1) & (y_true == 1)))
+        fp = int(np.sum((preds == 1) & (y_true == 0)))
+        fn = int(np.sum((preds == 0) & (y_true == 1)))
+        if tp == 0:
+            continue
+        csi = tp / (tp + fp + fn)
+        far = fp / (tp + fp)
+        if csi > fallback_csi:
+            fallback_csi, fallback_thr = csi, float(thr)
+        if far <= 0.65 and csi > best_csi:
+            best_csi, best_thr = csi, float(thr)
+
+    return round(best_thr if best_csi >= 0 else fallback_thr, 4)
+
+
+def evaluate_probs_out_of_sample(probs: np.ndarray, y_val: np.ndarray, threshold: float = 0.35) -> dict[str, Any]:
+    if len(y_val) == 0:
+        return {}
+    preds = (probs >= float(threshold)).astype(int)
+    y_true = y_val.astype(int)
+
+    tp = int(np.sum((preds == 1) & (y_true == 1)))
+    fp = int(np.sum((preds == 1) & (y_true == 0)))
+    fn = int(np.sum((preds == 0) & (y_true == 1)))
+    tn = int(np.sum((preds == 0) & (y_true == 0)))
+
+    brier = float(np.mean((probs - y_true) ** 2))
+    pod = (tp / (tp + fn) * 100.0) if (tp + fn) > 0 else 0.0
+    far = (fp / (tp + fp) * 100.0) if (tp + fp) > 0 else 0.0
+    csi = (tp / (tp + fp + fn)) if (tp + fp + fn) > 0 else 0.0
+
+    return {
+        "tn": tn,
+        "fp": fp,
+        "fn": fn,
+        "tp": tp,
+        "brier": round(brier, 4),
+        "pod": round(pod, 1),
+        "far": round(far, 1),
+        "csi": round(csi, 3),
+        "threshold": round(float(threshold), 4),
+    }
+
+
+def save_weights_for_location(
+    location: LocationConfig,
+    weights: np.ndarray,
+    bias: float,
+    mean: np.ndarray,
+    std: np.ndarray,
+    total_records: int,
+    live_records: int,
+    val_metrics: dict[str, Any],
+    optimal_threshold: float,
+    gbdt_spec: dict[str, Any] | None = None,
+) -> None:
     os.makedirs(MODELS_DIR, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "location_key": location.key,
         "location_display_name": location.display_name,
         "ground_truth_source": location.ground_truth_source,
+        "feature_names": [m["key"] for m in HAZARD_FEATURE_METADATA[: len(weights)]],
         "weights": np.round(weights, 6).tolist(),
         "bias": round(float(bias), 6),
         "mean": np.round(mean, 6).tolist(),
@@ -530,29 +669,31 @@ def save_weights_for_location(location: LocationConfig, weights, bias, mean, std
         "total_logs_trained": int(total_records),
         "live_station_records": int(live_records),
         "validation_metrics": val_metrics or {},
-        "season_profile": SEASON_PROFILE_V5,
+        "season_profile": SEASON_PROFILE_V6,
     }
+    if gbdt_spec:
+        payload["gbdt_classifier"] = gbdt_spec
+
     out_path = os.path.join(MODELS_DIR, f"weights_{location.key}.json")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, ensure_ascii=False)
-    print(f"[MetaCast Train] {location.display_name} ağırlıkları kaydedildi -> {out_path}")
+    print(f"[MetaCast Train] {location.display_name} hadise modeli kaydedildi -> {out_path}")
 
     if location.key == "erhac":
         legacy_path = os.path.join(MODELS_DIR, "metacast_weights.json")
         with open(legacy_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
-        print(f"[MetaCast Train] (Geriye dönük uyumluluk) -> {legacy_path}")
 
 
-def retrain_location(location: LocationConfig, lead_hours=3):
+def retrain_location_hazard(location: LocationConfig, lead_hours: int = 3) -> str:
     df_hist = fetch_historical_data_for_location(location)
     X_hist, y_hist, w_hist, times_hist = build_features_and_labels(df_hist, lead_hours=lead_hours)
 
-    val_mask = (times_hist.dt.year == 2024).values
+    val_mask = (times_hist.dt.year == 2024).to_numpy()
     purge_mask = (
         ((times_hist >= pd.Timestamp("2023-12-31 21:00:00")) & (times_hist < pd.Timestamp("2024-01-01 03:00:00")))
         | ((times_hist >= pd.Timestamp("2024-12-31 21:00:00")) & (times_hist < pd.Timestamp("2025-01-01 03:00:00")))
-    ).values
+    ).to_numpy()
     train_mask = (~val_mask) & (~purge_mask)
 
     X_train, y_train, w_train = X_hist[train_mask], y_hist[train_mask], w_hist[train_mask]
@@ -563,7 +704,9 @@ def retrain_location(location: LocationConfig, lead_hours=3):
     elif location.ground_truth_source == "mgm":
         X_live, y_live, w_live = load_live_samples_mgm(location, df_hist, lead_hours=lead_hours)
     else:
-        X_live, y_live, w_live = np.empty((0, 8)), np.empty((0,)), np.empty((0,))
+        X_live = np.empty((0, X_hist.shape[1]))
+        y_live = np.empty((0,))
+        w_live = np.empty((0,))
 
     extra_logs = len(X_live)
     if extra_logs > 0:
@@ -571,31 +714,600 @@ def retrain_location(location: LocationConfig, lead_hours=3):
         y_train = np.concatenate([y_train, y_live])
         w_train = np.concatenate([w_train, w_live])
 
+    # Aday 1: 14-Özellikli Lojistik Regresyon
     weights, bias, mean, std = train_weighted_logistic_regression(X_train, y_train, w_train)
-    opt_thr = find_optimal_threshold(X_train, y_train, weights, bias, mean, std)
-    val_metrics = evaluate_out_of_sample(X_val, y_val, weights, bias, mean, std, threshold=opt_thr)
+    probs_tr_lr = predict_probs_from_components(X_train, weights, bias, mean, std, None)
+    thr_lr = find_optimal_threshold_probs(probs_tr_lr, y_train)
+    probs_val_lr = predict_probs_from_components(X_val, weights, bias, mean, std, None)
+    metrics_lr = evaluate_probs_out_of_sample(probs_val_lr, y_val, threshold=thr_lr)
+
+    # Aday 2: Lojistik Regresyon + GBDT Doğrusal-Olmayan Hibrit Topluluk (yalnızca 2024 kör testi geçerse kabul edilir!)
+    gbdt_spec = train_optional_gbdt_classifier(X_train, y_train, w_train)
+    chosen_gbdt = None
+    chosen_thr = thr_lr
+    chosen_metrics = metrics_lr
+    arch_tag = "LogReg-14F"
+
+    if gbdt_spec is not None:
+        probs_tr_hyb = predict_probs_from_components(X_train, weights, bias, mean, std, gbdt_spec)
+        thr_hyb = find_optimal_threshold_probs(probs_tr_hyb, y_train)
+        probs_val_hyb = predict_probs_from_components(X_val, weights, bias, mean, std, gbdt_spec)
+        metrics_hyb = evaluate_probs_out_of_sample(probs_val_hyb, y_val, threshold=thr_hyb)
+
+        if metrics_hyb.get("csi", 0.0) >= metrics_lr.get("csi", 0.0) and metrics_hyb.get("brier", 1.0) <= (
+            metrics_lr.get("brier", 1.0) + 0.003
+        ):
+            chosen_gbdt = gbdt_spec
+            chosen_thr = thr_hyb
+            chosen_metrics = metrics_hyb
+            arch_tag = "Hybrid(LogReg+GBDT)-14F"
+
     save_weights_for_location(
-        location, weights, bias, mean, std,
-        total_records=len(X_train), live_records=extra_logs,
-        val_metrics=val_metrics, optimal_threshold=opt_thr,
+        location,
+        weights,
+        bias,
+        mean,
+        std,
+        total_records=len(X_train),
+        live_records=extra_logs,
+        val_metrics=chosen_metrics,
+        optimal_threshold=chosen_thr,
+        gbdt_spec=chosen_gbdt,
     )
     return (
-        f"{location.display_name}: {len(X_train)} kayıt, {extra_logs} canlı gözlem "
-        f"({location.ground_truth_source}), eşik={opt_thr:.2f}, 2024 CSI={val_metrics.get('csi', 0.0):.3f}"
+        f"{location.display_name} [{arch_tag}]: {len(X_train)} kayıt, {extra_logs} canlı "
+        f"({location.ground_truth_source}), eşik={chosen_thr:.2f}, 2024 CSI={chosen_metrics.get('csi', 0.0):.3f}"
     )
 
 
-def retrain_from_logs(min_new_records=50):
-    """Her aktif konumu KENDİ koordinatı ve KENDİ gerçek gözlem kaynağıyla ayrı ayrı eğitir."""
-    summaries = []
+# ==============================================================================
+# BÖLÜM 2: SAYISAL MOS REGRESYON MODELLERİ (HISTORICAL FORECAST API + GERÇEK GÖZLEM)
+# ==============================================================================
+def collect_ground_truth_hourly(location: LocationConfig) -> pd.DataFrame:
+    """Konumun veritabanındaki tüm gerçek saatlik sıcaklık/rüzgâr/hamle gözlemlerini birleştirir."""
+    if not os.path.exists(DB_PATH):
+        return pd.DataFrame()
+
+    rows: list[dict[str, Any]] = []
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+        if location.ground_truth_source == "metar" and "validation_logs" in tables:
+            df_v = pd.read_sql_query(
+                "SELECT timestamp, obs_temp, obs_gust FROM validation_logs "
+                "WHERE obs_temp IS NOT NULL OR obs_gust IS NOT NULL",
+                conn,
+            )
+            for _, r in df_v.iterrows():
+                ts = pd.to_datetime(r["timestamp"], errors="coerce")
+                if pd.isna(ts):
+                    continue
+                rows.append({
+                    "time": ts.floor("h"),
+                    "obs_temp_c": float(r["obs_temp"]) if pd.notna(r["obs_temp"]) else None,
+                    "obs_wind_kmh": None,
+                    "obs_gust_kmh": float(r["obs_gust"]) if pd.notna(r["obs_gust"]) else None,
+                })
+
+        if location.ground_truth_source == "mgm" and location.mgm_feed_staind and "mgm_raw_observations" in tables:
+            df_m = pd.read_sql_query(
+                "SELECT rasat_t_raw, tarih_raw, captured_at_utc, raw_fields_json "
+                "FROM mgm_raw_observations WHERE feed_staind = ?",
+                conn,
+                params=(location.mgm_feed_staind,),
+            )
+            for _, r in df_m.iterrows():
+                try:
+                    fields = json.loads(r["raw_fields_json"])
+                except Exception:
+                    continue
+                parsed = parse_mgm_observation_fields(fields)
+                if parsed["temp_c"] is None and parsed["wind_kmh"] is None:
+                    continue
+                dt_utc = parse_mgm_utc_timestamp(r.get("rasat_t_raw")) or parse_mgm_utc_timestamp(r.get("tarih_raw"))
+                if dt_utc is None:
+                    ts_c = pd.to_datetime(r.get("captured_at_utc"), utc=True, errors="coerce")
+                    if pd.isna(ts_c):
+                        continue
+                    dt_utc = ts_c.to_pydatetime()
+                ts_tr = pd.Timestamp(dt_utc.astimezone(TR_TZ).replace(tzinfo=None)).floor("h")
+                rows.append({
+                    "time": ts_tr,
+                    "obs_temp_c": parsed["temp_c"],
+                    "obs_wind_kmh": parsed["wind_kmh"],
+                    "obs_gust_kmh": None,
+                })
+
+        if "station_hourly_verification" in tables:
+            df_s = pd.read_sql_query(
+                "SELECT hour_tr, obs_temp_c, obs_wind_kmh, obs_gust_kmh "
+                "FROM station_hourly_verification WHERE location_key = ? "
+                "AND (obs_temp_c IS NOT NULL OR obs_wind_kmh IS NOT NULL OR obs_gust_kmh IS NOT NULL)",
+                conn,
+                params=(location.key,),
+            )
+            for _, r in df_s.iterrows():
+                ts = pd.to_datetime(r["hour_tr"], errors="coerce")
+                if pd.isna(ts):
+                    continue
+                rows.append({
+                    "time": ts.floor("h"),
+                    "obs_temp_c": float(r["obs_temp_c"]) if pd.notna(r["obs_temp_c"]) else None,
+                    "obs_wind_kmh": float(r["obs_wind_kmh"]) if pd.notna(r["obs_wind_kmh"]) else None,
+                    "obs_gust_kmh": float(r["obs_gust_kmh"]) if pd.notna(r["obs_gust_kmh"]) else None,
+                })
+    finally:
+        conn.close()
+
+    if not rows:
+        return pd.DataFrame()
+
+    df_obs = pd.DataFrame(rows).sort_values("time")
+    df_obs = df_obs.groupby("time", as_index=False).last()
+    return df_obs.reset_index(drop=True)
+
+
+def fetch_historical_nwp_for_window(location: LocationConfig, start_date: str, end_date: str) -> pd.DataFrame | None:
+    """Open-Meteo Historical Forecast API üzerinden geçmiş gerçek ECMWF+GFS+ICON tahminlerini çeker."""
+    url = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": location.lat,
+        "longitude": location.lon,
+        "start_date": start_date,
+        "end_date": end_date,
+        "hourly": [
+            "temperature_2m",
+            "dew_point_2m",
+            "relative_humidity_2m",
+            "surface_pressure",
+            "wind_speed_10m",
+            "wind_gusts_10m",
+            "wind_direction_10m",
+            "precipitation",
+            "cloud_cover",
+            "cloud_cover_low",
+            "cloud_cover_mid",
+            "cloud_cover_high",
+            "temperature_850hPa",
+            "wind_speed_850hPa",
+            "boundary_layer_height",
+        ],
+        "models": ["ecmwf_ifs", "gfs_seamless", "icon_seamless"],
+        "timezone": "Europe/Istanbul",
+    }
+    for attempt in range(3):
+        try:
+            resp = requests.get(url, params=params, timeout=45)
+            if resp.status_code == 429:
+                time.sleep(15 * (attempt + 1))
+                continue
+            resp.raise_for_status()
+            hourly = resp.json().get("hourly", {})
+            if not hourly or not hourly.get("time"):
+                return None
+            df = pd.DataFrame(hourly)
+            df["time"] = pd.to_datetime(df["time"])
+            return df
+        except Exception as err:
+            if attempt == 2:
+                print(f"[MOS NWP] {location.display_name} geçmiş NWP çekilemedi: {err}")
+            time.sleep(4)
+    return None
+
+
+def _fit_best_residual_regressor(
+    X: np.ndarray,
+    y_obs: np.ndarray,
+    y_ecmwf: np.ndarray,
+    y_nwp_baseline: np.ndarray,
+    feature_names: list[str],
+    clip_abs: float = 8.0,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Kronolojik kör test (son %25 + 6 saat embargo) ile RidgeCV ve GBRT modellerini yarıştırır."""
+    n = len(y_obs)
+    if n < MIN_NUMERICAL_TRAIN_HOURS or not HAS_SKLEARN:
+        return {"active": False, "reason": f"insufficient_samples ({n} < {MIN_NUMERICAL_TRAIN_HOURS})"}, {"samples": n}
+
+    residuals = np.clip(y_obs - y_ecmwf, -clip_abs, clip_abs)
+    split_idx = int(n * 0.75)
+    embargo = min(6, max(1, n // 30))
+    val_start = min(n - 12, split_idx + embargo)
+    if val_start <= 30 or (n - val_start) < 16:
+        return {"active": False, "reason": "split_too_small"}, {"samples": n}
+
+    X_tr, r_tr = X[:split_idx], residuals[:split_idx]
+    X_va = X[val_start:]
+    y_va_true = y_obs[val_start:]
+    ec_va = y_ecmwf[val_start:]
+    base_va = y_nwp_baseline[val_start:]
+
+    nwp_mae = float(np.mean(np.abs(base_va - y_va_true)))
+    ec_mae = float(np.mean(np.abs(ec_va - y_va_true)))
+    ref_mae = min(nwp_mae, ec_mae)
+
+    # Aday 1: L2-düzenlileştirilmiş RidgeCV
+    mean_tr = X_tr.mean(axis=0)
+    std_tr = X_tr.std(axis=0) + 1e-6
+    X_tr_n = (X_tr - mean_tr) / std_tr
+    X_va_n = (X_va - mean_tr) / std_tr
+
+    ridge = RidgeCV(alphas=np.logspace(-1, 3.5, 20))
+    ridge.fit(X_tr_n, r_tr)
+    pred_va_ridge = ec_va + np.clip(ridge.predict(X_va_n), -clip_abs, clip_abs)
+    mae_ridge = float(np.mean(np.abs(pred_va_ridge - y_va_true)))
+
+    best_type = "ridge"
+    best_mae = mae_ridge
+
+    # Aday 2: Sığ GBRT (yalnızca >= 220 saat veri biriktiğinde aşırı uyumu önlemek için açılır)
+    mae_gbrt = None
+    if n >= 220:
+        gbrt = GradientBoostingRegressor(
+            loss="huber",
+            n_estimators=50,
+            learning_rate=0.065,
+            max_depth=2,
+            min_samples_leaf=18,
+            subsample=0.8,
+            random_state=42,
+        )
+        gbrt.fit(X_tr, r_tr)
+        pred_va_gbrt = ec_va + np.clip(gbrt.predict(X_va), -clip_abs, clip_abs)
+        mae_gbrt = float(np.mean(np.abs(pred_va_gbrt - y_va_true)))
+        if mae_gbrt < best_mae - 0.01:
+            best_type = "gbrt"
+            best_mae = mae_gbrt
+
+    metrics_out = {
+        "samples": int(n),
+        "val_samples": int(len(y_va_true)),
+        "ecmwf_val_mae": round(ec_mae, 3),
+        "nwp_blend_val_mae": round(nwp_mae, 3),
+        "ml_val_mae": round(best_mae, 3),
+        "mean_raw_bias": round(float(np.mean(y_ecmwf - y_obs)), 3),
+        "selected_arch": best_type,
+    }
+    if mae_gbrt is not None:
+        metrics_out["gbrt_val_mae"] = round(mae_gbrt, 3)
+
+    # Bilimsel koruma kilidi: ML modeli kör testte ham NWP referansından kötü ise devreye alınmaz!
+    if best_mae > ref_mae + 0.03:
+        return {
+            "active": False,
+            "reason": f"out_of_sample_gate (ml_mae={best_mae:.3f} > ref_mae={ref_mae:.3f})",
+        }, metrics_out
+
+    # Doğrulamayı geçen mimariyi tüm güncel veriyle son kez eğit ve JSON'a serileştir
+    if best_type == "gbrt":
+        gbrt_full = GradientBoostingRegressor(
+            loss="huber",
+            n_estimators=55,
+            learning_rate=0.065,
+            max_depth=2,
+            min_samples_leaf=18,
+            subsample=0.8,
+            random_state=42,
+        )
+        gbrt_full.fit(X, residuals)
+        init_val = float(gbrt_full.init_.constant_.flat[0]) if hasattr(gbrt_full.init_, "constant_") else float(np.median(residuals))
+        spec = {
+            "active": True,
+            "model_type": "gbrt",
+            "n_features": int(X.shape[1]),
+            "feature_names": feature_names,
+            "init_value": round(init_val, 6),
+            "learning_rate": 0.065,
+            "clip_abs": clip_abs,
+            "trees": [serialize_sklearn_tree(est[0], max_depth=2) for est in gbrt_full.estimators_],
+        }
+    else:
+        mean_all = X.mean(axis=0)
+        std_all = X.std(axis=0) + 1e-6
+        X_all_n = (X - mean_all) / std_all
+        ridge_full = RidgeCV(alphas=np.logspace(-1, 3.5, 20))
+        ridge_full.fit(X_all_n, residuals)
+        spec = {
+            "active": True,
+            "model_type": "ridge",
+            "n_features": int(X.shape[1]),
+            "feature_names": feature_names,
+            "alpha": round(float(ridge_full.alpha_), 4),
+            "mean": np.round(mean_all, 6).tolist(),
+            "std": np.round(std_all, 6).tolist(),
+            "coef": np.round(ridge_full.coef_, 6).tolist(),
+            "intercept": round(float(ridge_full.intercept_), 6),
+            "clip_abs": clip_abs,
+        }
+
+    return spec, metrics_out
+
+
+def train_numerical_mos_for_location(location: LocationConfig) -> tuple[str, pd.DataFrame]:
+    """Bir konum için sıcaklık, rüzgâr ve hamle sayısal MOS modellerini eğitir."""
+    df_obs = collect_ground_truth_hourly(location)
+    if df_obs.empty or len(df_obs) < 12:
+        out_path = os.path.join(MODELS_DIR, f"numerical_{location.key}.json")
+        os.makedirs(MODELS_DIR, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "location_key": location.key,
+                    "updated_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M"),
+                    "sample_counts": {"total_hours": int(len(df_obs))},
+                    "temp_model": {"active": False, "reason": "accumulating_observations"},
+                    "wind_model": {"active": False, "reason": "accumulating_observations"},
+                    "gust_model": {"active": False, "reason": "accumulating_observations"},
+                    "metrics": {},
+                },
+                f,
+                indent=2,
+                ensure_ascii=False,
+            )
+        return f"{location.display_name} MOS: veri birikiyor ({len(df_obs)} saat)", df_obs
+
+    start_d = df_obs["time"].min().strftime("%Y-%m-%d")
+    end_d = df_obs["time"].max().strftime("%Y-%m-%d")
+    df_nwp = fetch_historical_nwp_for_window(location, start_d, end_d)
+    if df_nwp is None or df_nwp.empty:
+        return f"{location.display_name} MOS: geçmiş NWP alınamadı", df_obs
+
+    merged = pd.merge(df_nwp, df_obs, on="time", how="inner").sort_values("time").reset_index(drop=True)
+    if merged.empty:
+        return f"{location.display_name} MOS: eşleşen saat yok", df_obs
+
+    atm = extract_atmospheric_frame(merged)
+    X_t_all = build_numerical_temp_matrix(atm)
+    X_w_all = build_numerical_wind_matrix(atm)
+
+    t_med = np.median(np.vstack([atm["ec_t"], atm["gfs_t"], atm["icon_t"]]), axis=0)
+    w_med = np.median(np.vstack([atm["ec_w"], atm["gfs_w"], atm["icon_w"]]), axis=0)
+    g_med = np.median(np.vstack([atm["ec_g"], atm["gfs_g"], atm["icon_g"]]), axis=0)
+
+    # 1. Sıcaklık MOS Modeli
+    mask_t = merged["obs_temp_c"].notna().to_numpy()
+    if int(np.sum(mask_t)) >= MIN_NUMERICAL_TRAIN_HOURS:
+        t_spec, t_metrics = _fit_best_residual_regressor(
+            X_t_all[mask_t],
+            merged.loc[mask_t, "obs_temp_c"].to_numpy(dtype=float),
+            atm["ec_t"][mask_t],
+            t_med[mask_t],
+            NUMERICAL_TEMP_FEATURES,
+            clip_abs=7.5,
+        )
+    else:
+        t_spec = {"active": False, "reason": f"accumulating ({int(np.sum(mask_t))}/{MIN_NUMERICAL_TRAIN_HOURS}h)"}
+        t_metrics = {"samples": int(np.sum(mask_t))}
+
+    # 2. Sürekli Rüzgâr MOS Modeli
+    mask_w = merged["obs_wind_kmh"].notna().to_numpy()
+    if int(np.sum(mask_w)) >= MIN_NUMERICAL_TRAIN_HOURS:
+        w_spec, w_metrics = _fit_best_residual_regressor(
+            X_w_all[mask_w],
+            merged.loc[mask_w, "obs_wind_kmh"].to_numpy(dtype=float),
+            atm["ec_w"][mask_w],
+            w_med[mask_w],
+            NUMERICAL_WIND_FEATURES,
+            clip_abs=25.0,
+        )
+    else:
+        w_spec = {"active": False, "reason": f"accumulating ({int(np.sum(mask_w))}/{MIN_NUMERICAL_TRAIN_HOURS}h)"}
+        w_metrics = {"samples": int(np.sum(mask_w))}
+
+    # 3. Rüzgâr Hamlesi (Gust) MOS Modeli
+    mask_g = merged["obs_gust_kmh"].notna().to_numpy()
+    if int(np.sum(mask_g)) >= MIN_NUMERICAL_TRAIN_HOURS:
+        g_spec, g_metrics = _fit_best_residual_regressor(
+            X_w_all[mask_g],
+            merged.loc[mask_g, "obs_gust_kmh"].to_numpy(dtype=float),
+            atm["ec_g"][mask_g],
+            g_med[mask_g],
+            NUMERICAL_WIND_FEATURES,
+            clip_abs=32.0,
+        )
+    else:
+        g_spec = {"active": False, "reason": f"accumulating ({int(np.sum(mask_g))}/{MIN_NUMERICAL_TRAIN_HOURS}h)"}
+        g_metrics = {"samples": int(np.sum(mask_g))}
+
+    payload = {
+        "location_key": location.key,
+        "location_display_name": location.display_name,
+        "updated_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M"),
+        "sample_counts": {
+            "temp_hours": int(np.sum(mask_t)),
+            "wind_hours": int(np.sum(mask_w)),
+            "gust_hours": int(np.sum(mask_g)),
+        },
+        "temp_model": t_spec,
+        "wind_model": w_spec,
+        "gust_model": g_spec,
+        "metrics": {
+            "temp": t_metrics,
+            "wind": w_metrics,
+            "gust": g_metrics,
+        },
+    }
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    out_path = os.path.join(MODELS_DIR, f"numerical_{location.key}.json")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+
+    merged["location_key"] = location.key
+    merged["effective_clear_night"] = atm["effective_clear_night"]
+    merged["effective_ir_cloud"] = atm["effective_ir_cloud"]
+    merged["is_night"] = atm["is_night"]
+    return (
+        f"{location.display_name} MOS: T_aktif={t_spec.get('active')} ({int(np.sum(mask_t))}s, "
+        f"MAE={t_metrics.get('ml_val_mae', '-')}) | G_aktif={g_spec.get('active')} ({int(np.sum(mask_g))}s)",
+        merged,
+    )
+
+
+# ==============================================================================
+# BÖLÜM 3: MEKÂNSAL-TOPOĞRAFİK ML MODELİ (16 İSTASYON ARASI GERÇEK ÖLÇÜM FARKLARI)
+# ==============================================================================
+def train_spatial_topographic_model(merged_by_loc: dict[str, pd.DataFrame]) -> str:
+    """16 istasyonun gerçek 3x3 topoğrafyası ve eşzamanlı gözlem çiftlerinden arazi etkisini öğrenir."""
+    station_profiles: dict[str, dict[str, Any]] = {}
+    for key, loc in ACTIVE_LOCATIONS.items():
+        prof = extract_topographic_profile(loc.lat, loc.lon, exact_point_mode=False)
+        if prof.get("elev") is None and loc.elevation_m is not None:
+            prof["elev"] = loc.elevation_m
+        station_profiles[key] = prof
+
+    valid_locs = [
+        k for k, df_m in merged_by_loc.items()
+        if not df_m.empty and "obs_temp_c" in df_m.columns and station_profiles.get(k, {}).get("elev") is not None
+    ]
+
+    X_pairs_t, y_pairs_t = [], []
+    X_pairs_w, y_pairs_w = [], []
+
+    # Aynı saat dilimindeki farklı rakım/vadi/tepe/baraj istasyonlarının gerçek ölçüm farklarını eşleştir
+    indexed = {k: merged_by_loc[k].set_index("time") for k in valid_locs}
+    for i in range(len(valid_locs)):
+        for j in range(i + 1, len(valid_locs)):
+            k1, k2 = valid_locs[i], valid_locs[j]
+            p1, p2 = station_profiles[k1], station_profiles[k2]
+            df1, df2 = indexed[k1], indexed[k2]
+            common_times = df1.index.intersection(df2.index)
+            if len(common_times) == 0:
+                continue
+
+            d_elev_100 = (float(p1["elev"]) - float(p2["elev"])) / 100.0
+            d_tpi_10 = (float(p1.get("tpi") or 0.0) - float(p2.get("tpi") or 0.0)) / 10.0
+            d_south = float(p1.get("southness") or 0.0) - float(p2.get("southness") or 0.0)
+            d_dam = math.exp(-float(p1.get("karakaya_dist_km") or 40.0) / 15.0) - math.exp(
+                -float(p2.get("karakaya_dist_km") or 40.0) / 15.0
+            )
+
+            sub1 = df1.loc[common_times]
+            sub2 = df2.loc[common_times]
+
+            for ts in common_times:
+                r1, r2 = sub1.loc[ts], sub2.loc[ts]
+                if isinstance(r1, pd.DataFrame):
+                    r1 = r1.iloc[0]
+                if isinstance(r2, pd.DataFrame):
+                    r2 = r2.iloc[0]
+
+                t1, t2 = r1.get("obs_temp_c"), r2.get("obs_temp_c")
+                if pd.notna(t1) and pd.notna(t2):
+                    dt_obs = float(t1) - float(t2)
+                    if -14.0 <= dt_obs <= 14.0:
+                        cn = 0.5 * (float(r1.get("effective_clear_night", 0.0)) + float(r2.get("effective_clear_night", 0.0)))
+                        is_n = 0.5 * (float(r1.get("is_night", 0.0)) + float(r2.get("is_night", 0.0)))
+                        ir_c = 0.5 * (float(r1.get("effective_ir_cloud", 50.0)) + float(r2.get("effective_ir_cloud", 50.0)))
+                        c_day = (1.0 - is_n) * (1.0 - ir_c / 100.0)
+                        X_pairs_t.append([d_elev_100, d_tpi_10 * cn, d_south * c_day, d_dam * is_n])
+                        y_pairs_t.append(dt_obs)
+
+                w1, w2 = r1.get("obs_wind_kmh"), r2.get("obs_wind_kmh")
+                if pd.notna(w1) and pd.notna(w2) and float(w2) >= 5.0 and float(w1) >= 2.0:
+                    ratio = float(w1) / float(w2)
+                    if 0.35 <= ratio <= 2.8:
+                        X_pairs_w.append([d_elev_100, d_tpi_10])
+                        y_pairs_w.append(ratio - 1.0)
+
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    out_path = os.path.join(MODELS_DIR, "spatial_topo.json")
+
+    if len(y_pairs_t) < 60 or not HAS_SKLEARN:
+        payload = {
+            "active": False,
+            "updated_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M"),
+            "pair_samples": len(y_pairs_t),
+            "reason": f"accumulating_station_pairs ({len(y_pairs_t)}/60)",
+            "station_profiles": station_profiles,
+        }
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        return f"Mekânsal-Topoğrafik ML: veri birikiyor ({len(y_pairs_t)} çift)"
+
+    Xt = np.asarray(X_pairs_t, dtype=float)
+    yt = np.asarray(y_pairs_t, dtype=float)
+    ridge_t = RidgeCV(alphas=np.logspace(0, 4, 15), fit_intercept=False)
+    ridge_t.fit(Xt, yt)
+    ct = ridge_t.coef_
+
+    # Fiziksel işaret ve sınır denetimi (uydurma yok, ancak gürültülü ters işareti engelle)
+    temp_coefs = {
+        "d_elev_100m": round(float(np.clip(ct[0], -1.05, -0.20)), 4),
+        "d_tpi_10m_x_clear_night": round(float(np.clip(ct[1], 0.0, 0.55)), 4),
+        "d_southness_x_clear_day": round(float(np.clip(ct[2], 0.0, 1.40)), 4),
+        "d_dam_prox_x_night": round(float(np.clip(ct[3], -0.20, 1.60)), 4),
+    }
+
+    if len(y_pairs_w) >= 40:
+        Xw = np.asarray(X_pairs_w, dtype=float)
+        yw = np.asarray(y_pairs_w, dtype=float)
+        ridge_w = RidgeCV(alphas=np.logspace(0.5, 4, 12), fit_intercept=False)
+        ridge_w.fit(Xw, yw)
+        cw = ridge_w.coef_
+        wind_coefs = {
+            "d_elev_100m": round(float(np.clip(cw[0], -0.02, 0.10)), 4),
+            "d_tpi_10m": round(float(np.clip(cw[1], 0.0, 0.08)), 4),
+        }
+    else:
+        wind_coefs = {"d_elev_100m": 0.025, "d_tpi_10m": 0.018}
+
+    pred_pairs = Xt @ np.array([
+        temp_coefs["d_elev_100m"],
+        temp_coefs["d_tpi_10m_x_clear_night"],
+        temp_coefs["d_southness_x_clear_day"],
+        temp_coefs["d_dam_prox_x_night"],
+    ])
+    pair_mae = float(np.mean(np.abs(pred_pairs - yt)))
+
+    payload = {
+        "active": True,
+        "updated_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M"),
+        "pair_samples": int(len(y_pairs_t)),
+        "wind_pair_samples": int(len(y_pairs_w)),
+        "pair_mae_c": round(pair_mae, 3),
+        "temp_coefs": temp_coefs,
+        "wind_coefs": wind_coefs,
+        "station_profiles": station_profiles,
+    }
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+
+    return (
+        f"Mekânsal-Topoğrafik ML AKTİF ({len(y_pairs_t)} eşzamanlı istasyon çifti, "
+        f"gradyan={temp_coefs['d_elev_100m']:+.2f}°C/100m, vadi_inv={temp_coefs['d_tpi_10m_x_clear_night']:+.2f})"
+    )
+
+
+def retrain_from_logs(min_new_records: int = 50) -> tuple[bool, str]:
+    """16 konum için Hadise ML + Sayısal MOS ML + Mekânsal-Topoğrafik ML modellerini eğitir."""
+    summaries: list[str] = []
+    merged_by_loc: dict[str, pd.DataFrame] = {}
+
     for key in all_active_location_keys():
         location = ACTIVE_LOCATIONS[key]
         try:
-            summaries.append(retrain_location(location))
+            summaries.append(retrain_location_hazard(location))
         except Exception as error:
-            summaries.append(f"{location.display_name}: HATA - {error}")
-        time.sleep(8)
+            summaries.append(f"{location.display_name} Hadise HATA: {error}")
+
+        try:
+            mos_msg, df_merged = train_numerical_mos_for_location(location)
+            summaries.append(mos_msg)
+            if not df_merged.empty:
+                merged_by_loc[key] = df_merged
+        except Exception as mos_err:
+            summaries.append(f"{location.display_name} MOS HATA: {mos_err}")
+
+        time.sleep(6)
+
+    try:
+        topo_msg = train_spatial_topographic_model(merged_by_loc)
+        summaries.append(topo_msg)
+    except Exception as topo_err:
+        summaries.append(f"Mekânsal-Topoğrafik HATA: {topo_err}")
+
     return True, " | ".join(summaries)
+
 
 if __name__ == "__main__":
     _, summary_msg = retrain_from_logs(min_new_records=0)

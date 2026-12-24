@@ -14,14 +14,55 @@ import folium
 from streamlit_folium import st_folium
 from streamlit_js_eval import get_geolocation
 
+try:
+    from src.locations import (
+        ACTIVE_LOCATIONS,
+        DISPLAY_ONLY_LOCATIONS,
+        all_active_location_keys,
+        find_nearest_active_location,
+        resolve_to_active_location,
+    )
+    from src.ml_engine import (
+        HAZARD_FEATURE_METADATA,
+        build_hazard_feature_matrix,
+        compute_stull_wet_bulb,
+        extract_atmospheric_frame,
+        fetch_and_predict_extended_regime_14d,
+        load_hazard_model_payload,
+        parse_mgm_observation_fields,
+        parse_mgm_utc_timestamp,
+        predict_location_hourly,
+    )
+    from src.topography import extract_topographic_profile
+except ImportError:
+    from locations import (
+        ACTIVE_LOCATIONS,
+        DISPLAY_ONLY_LOCATIONS,
+        all_active_location_keys,
+        find_nearest_active_location,
+        resolve_to_active_location,
+    )
+    from ml_engine import (
+        HAZARD_FEATURE_METADATA,
+        build_hazard_feature_matrix,
+        compute_stull_wet_bulb,
+        extract_atmospheric_frame,
+        fetch_and_predict_extended_regime_14d,
+        load_hazard_model_payload,
+        parse_mgm_observation_fields,
+        parse_mgm_utc_timestamp,
+        predict_location_hourly,
+    )
+    from topography import extract_topographic_profile
+
 # ==============================================================================
-# 📍 METACAST ÇİFT NOKTA KOORDİNAT MİMARİSİ
+# 📍 METACAST KOORDİNAT MİMARİSİ (src/locations.py TEK DOĞRULUK KAYNAĞI)
 # ==============================================================================
 LAT_MERKEZ = 38.3552
 LON_MERKEZ = 38.3095
 
-LAT_ERHAC = 38.4350
-LON_ERHAC = 38.0910
+LAT_ERHAC = ACTIVE_LOCATIONS["erhac"].lat
+LON_ERHAC = ACTIVE_LOCATIONS["erhac"].lon
 TR_TZ = timezone(timedelta(hours=3))
 
 
@@ -147,16 +188,27 @@ def load_mgm_stations_and_observations():
                 except Exception:
                     fields = {}
 
+                parsed_mgm = parse_mgm_observation_fields(fields)
+                dt_mgm_utc = parse_mgm_utc_timestamp(rasat_t) or parse_mgm_utc_timestamp(fields.get("Tarih"))
+                if dt_mgm_utc is not None:
+                    rasat_disp = dt_mgm_utc.astimezone(TR_TZ).strftime("%Y-%m-%d %H:%M TSİ")
+                else:
+                    rasat_disp = str(rasat_t or cap_utc or "").strip()
+
                 obs_summary = {
                     "station_key": st_key,
                     "feed_staind": str(feed_id or "").strip(),
                     "district": str(dist_raw or "").strip(),
                     "station_name": str(name_raw or "").strip(),
-                    "rasat_time": str(rasat_t or cap_utc or "").strip(),
-                    "temp": _parse_mgm_float(fields, ("sicaklik", "Sicaklik", "temp")),
-                    "humidity": _parse_mgm_float(fields, ("nem", "Nem", "humidity")),
-                    "wind_kmh": _parse_mgm_float(fields, ("ruzgarHiz", "RuzgarHiz", "wind_speed")),
-                    "precip_now": _parse_mgm_float(fields, ("yagis00Now", "yagis1Saat", "yagis24Saat")),
+                    "rasat_time": rasat_disp,
+                    "rasat_dt_utc": dt_mgm_utc,
+                    "temp": parsed_mgm["temp_c"],
+                    "humidity": parsed_mgm["humidity_pct"],
+                    "wind_kmh": parsed_mgm["wind_kmh"],
+                    "wind_mps": parsed_mgm["wind_mps"],
+                    "wind_dir": parsed_mgm["wind_dir_deg"],
+                    "durum_raw": parsed_mgm["durum_raw"],
+                    "precip_now": None,
                     "coordinate_status": "unverified",
                     "lat": None,
                     "lon": None,
@@ -186,108 +238,21 @@ def load_mgm_stations_and_observations():
 
 
 @st.cache_data(ttl=3600)
-def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = True):
+def analyze_micro_topography(
+    lat: float,
+    lon: float,
+    reverse_geocode: bool = True,
+    exact_point_mode: bool = True,
+):
     """
-    Konumun rakımını Open-Meteo Elevation API üzerinden alır ve çevresindeki
-    8 noktayla karşılaştırarak TPI (Topographic Position Index) hesaplar.
+    `src.topography` üzerinden 3x3 yükseklik matrisiyle gerçek rakım, TPI (vadi/tepe),
+    eğim, bakı (kuzey/güney güneşlenme indeksi) ve Karakaya Barajı mesafesini çıkarır.
 
-    TPI, konumun kendi rakımı ile çevresindeki noktaların ortalama rakımı
-    arasındaki farktır. Negatif TPI vadi/çukur, pozitif TPI tepe/sırt
-    anlamına gelir. Bu sınıflandırma şu an yalnızca BİLGİLENDİRME amaçlıdır:
-    sıcaklık/rüzgâr tahminine sayısal bir düzeltme uygulanmaz (temp_offset=0.0,
-    wind_mult=1.0), çünkü bu düzeltmeyi güvenilir biçimde kalibre edecek kadar
-    geçmiş gözlem verisi henüz birikmemiştir. Bunun yerine kullanıcıya, arazi
-    tipi nedeniyle gerçek değerin bölgesel tahminden sapabileceği şeffafça
-    bildirilir (transparency_note).
+    `exact_point_mode=False` (listeden genel ilçe seçimi) olduğunda noktasal vadi/tepe
+    uyarısı üretmez; `exact_point_mode=True` ('Konumumu Kullan' GPS veya Rota noktası)
+    olduğunda tam mikro-topoğrafik profili Mekânsal-Topoğrafik ML katmanına iletir.
     """
-    d_lat = 0.011
-    d_lon = 0.014
-
-    lats = [
-        lat, lat + d_lat, lat + d_lat, lat,
-        lat - d_lat, lat - d_lat, lat - d_lat,
-        lat, lat + d_lat
-    ]
-    lons = [
-        lon, lon, lon + d_lon, lon + d_lon,
-        lon + d_lon, lon, lon - d_lon,
-        lon - d_lon, lon - d_lon
-    ]
-
-    center_elev = None
-    elevation_status = "unavailable"
-    tpi_value = None
-    terrain_type = "unknown"
-    terrain_label = "Topoğrafya sınıflandırması yapılmadı"
-    transparency_note = None
-
-    try:
-        r = requests.get(
-            "https://api.open-meteo.com/v1/elevation",
-            params={
-                "latitude": ",".join(f"{x:.5f}" for x in lats),
-                "longitude": ",".join(f"{x:.5f}" for x in lons),
-            },
-            timeout=8,
-        )
-
-        if r.status_code == 200:
-            res_elev = r.json().get("elevation", [])
-
-            if isinstance(res_elev, list) and len(res_elev) == 9:
-                valid_elevations = [
-                    float(e) for e in res_elev
-                    if e is not None and np.isfinite(float(e))
-                ]
-
-                if len(valid_elevations) == 9:
-                    center_elev = int(round(valid_elevations[0]))
-                    elevation_status = "ok"
-
-                    surrounding_mean = sum(valid_elevations[1:]) / 8.0
-                    tpi_value = round(valid_elevations[0] - surrounding_mean, 1)
-
-                    if tpi_value <= -40.0:
-                        terrain_type = "vadi_tabani"
-                        terrain_label = f"🏞️ Vadi Tabanı (çevresine göre {abs(tpi_value):.0f} m alçakta)"
-                        transparency_note = (
-                            "📍 Bulunduğunuz nokta derin bir vadi tabanında. Bölgesel tahmin "
-                            "size en yakın gerçek istasyona dayanır; vadilerde gece soğuması "
-                            "ve nem birikimi nedeniyle gerçek sıcaklık ve rüzgâr, bu tahminden "
-                            "belirgin ölçüde farklı (genelde daha soğuk ve daha az rüzgârlı) "
-                            "olabilir. Bu fark için henüz sayısal bir düzeltme uygulanmıyor."
-                        )
-                    elif tpi_value <= -15.0:
-                        terrain_type = "coukur"
-                        terrain_label = f"🕳️ Çukur/Alçak Alan (çevresine göre {abs(tpi_value):.0f} m alçakta)"
-                        transparency_note = (
-                            "📍 Bulunduğunuz nokta çevresine göre alçak bir alanda. Gerçek "
-                            "sıcaklık ve rüzgâr, bölgesel tahminden hafifçe farklı olabilir."
-                        )
-                    elif tpi_value < 15.0:
-                        terrain_type = "duzluk"
-                        terrain_label = "➖ Düzlük / Ova (belirgin yükseklik farkı yok)"
-                        transparency_note = None
-                    elif tpi_value < 40.0:
-                        terrain_type = "yamac_sirt"
-                        terrain_label = f"⛰️ Yamaç/Sırt (çevresine göre {tpi_value:.0f} m yüksekte)"
-                        transparency_note = (
-                            "📍 Bulunduğunuz nokta çevresine göre yüksek bir yamaç/sırt üzerinde. "
-                            "Gerçek rüzgâr ve sıcaklık, bölgesel tahminden hafifçe farklı olabilir."
-                        )
-                    else:
-                        terrain_type = "tepe_zirve"
-                        terrain_label = f"🏔️ Tepe/Zirve (çevresine göre {tpi_value:.0f} m yüksekte)"
-                        transparency_note = (
-                            "📍 Bulunduğunuz nokta belirgin bir tepe/zirve üzerinde. Bölgesel "
-                            "tahmin size en yakın gerçek istasyona dayanır; yükseklerde rüzgâr "
-                            "genelde daha kuvvetli, sıcaklık ise daha düşük olabilir. Bu fark "
-                            "için henüz sayısal bir düzeltme uygulanmıyor."
-                        )
-
-    except Exception:
-        pass
-
+    prof = extract_topographic_profile(lat, lon, exact_point_mode=exact_point_mode)
     place_title = "GPS Konumu"
 
     if reverse_geocode:
@@ -321,26 +286,18 @@ def analyze_micro_topography(lat: float, lon: float, reverse_geocode: bool = Tru
                     or addr.get("hamlet")
                     or ""
                 )
-
                 parts = [p for p in [district, village] if p]
-
                 if parts:
                     place_title = " • ".join(parts)
-
         except Exception:
             pass
 
     return {
-        "elev": center_elev,
-        "tpi": tpi_value,
-        "terrain_type": terrain_type,
-        "terrain_label": terrain_label,
+        **prof,
         "temp_offset": 0.0,
         "wind_mult": 1.0,
         "frost_boost": False,
-        "elevation_status": elevation_status,
         "place_title": place_title,
-        "transparency_note": transparency_note,
     }
 
 
@@ -424,14 +381,21 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
 
     lat_str = ",".join(f"{p[0]:.5f}" for p in waypoints)
     lon_str = ",".join(f"{p[1]:.5f}" for p in waypoints)
+    route_vars = (
+        "temperature_2m,relative_humidity_2m,dew_point_2m,wet_bulb_temperature_2m,"
+        "precipitation,snowfall,surface_pressure,wind_speed_10m,wind_gusts_10m,wind_direction_10m,"
+        "cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,"
+        "temperature_850hPa,temperature_500hPa,freezing_level_height,boundary_layer_height,"
+        "visibility,cape,lifted_index,soil_temperature_0cm,weather_code"
+    )
     weather_url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat_str}&longitude={lon_str}"
-        f"&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,precipitation,snowfall,wind_speed_10m,wind_gusts_10m,weather_code"
+        f"&hourly={route_vars}&models=ecmwf_ifs,gfs_seamless,icon_seamless"
         f"&timezone=Europe%2FIstanbul&forecast_days=2"
     )
     w_resp = []
     try:
-        raw_w = requests.get(weather_url, timeout=10).json()
+        raw_w = requests.get(weather_url, timeout=12).json()
         w_resp = [raw_w] if isinstance(raw_w, dict) else (raw_w if isinstance(raw_w, list) else [])
     except Exception:
         w_resp = []
@@ -443,8 +407,14 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         km_mark = round(total_dist_km * frac, 1)
         eta_dt = depart_dt + timedelta(minutes=eta_min)
 
-        topo = analyze_micro_topography(w_lat, w_lon, reverse_geocode=(i in (0, n_pts - 1)))
+        topo = analyze_micro_topography(
+            w_lat,
+            w_lon,
+            reverse_geocode=(i in (0, n_pts - 1)),
+            exact_point_mode=True,
+        )
         elev = topo["elev"]
+        nearest_loc, nearest_km = find_nearest_active_location(w_lat, w_lon)
 
         item = w_resp[i] if i < len(w_resp) else (w_resp[0] if w_resp else {})
         hourly = item.get("hourly", {})
@@ -452,46 +422,61 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
         target_hour_str = eta_dt.strftime("%Y-%m-%dT%H:00")
         h_idx = times.index(target_hour_str) if target_hour_str in times else max(0, len(times) - 1)
 
-        def _safe_val(key, default_v):
-            arr = hourly.get(key, [])
-            if arr and len(arr) > h_idx and arr[h_idx] is not None:
-                return float(arr[h_idx])
-            return float(default_v)
-
-        raw_t = _safe_val("temperature_2m", 2.0) + topo["temp_offset"]
-        rh = _safe_val("relative_humidity_2m", 70.0)
-        dew = _safe_val("dew_point_2m", raw_t - 3.0)
-        precip = _safe_val("precipitation", 0.0)
-        snow = _safe_val("snowfall", 0.0)
-        gust = _safe_val("wind_gusts_10m", 20.0) * topo["wind_mult"]
+        if times:
+            df_wp = pd.DataFrame(hourly)
+            df_wp["time"] = pd.to_datetime(df_wp["time"])
+            wp_ml = predict_location_hourly(
+                df_wp,
+                nearest_loc.key,
+                exact_point_mode=True,
+                point_lat=w_lat,
+                point_lon=w_lon,
+                point_topo=topo,
+            )
+            raw_t = float(wp_ml["temp_c"][h_idx])
+            rh = float(wp_ml["rh_pct"][h_idx])
+            dew = float(wp_ml["dew_point_c"][h_idx])
+            precip = float(wp_ml["precip_mm"][h_idx])
+            gust = float(wp_ml["gust_kmh"][h_idx])
+            ml_risk_pct = float(wp_ml["risk_pct"][h_idx])
+            opt_thr_wp = float(wp_ml["optimal_threshold_pct"])
+            ml_event = str(wp_ml["event_labels"][h_idx])
+            snow = float(wp_ml["atm"]["snowfall"][h_idx])
+        else:
+            raw_t, rh, dew, precip, snow, gust = 4.0, 65.0, 0.0, 0.0, 0.0, 15.0
+            ml_risk_pct, opt_thr_wp, ml_event = 10.0, 45.0, "Yağış Yok"
 
         risks = []
         risk_level = 0
 
-        if snow >= 0.3 or (precip >= 0.4 and raw_t <= 0.8):
-            risks.append("❄️ Yoğun Kar / Tipi")
-            risk_level = 2
-        elif precip >= 0.2 and raw_t <= 2.2:
-            risks.append("🌨️ Karla Karışık Yağmur")
-            risk_level = max(risk_level, 1)
-        elif precip >= 0.3:
-            risks.append("🌧️ Yağmurlu Zemin")
-            risk_level = max(risk_level, 1)
+        if ml_event != "Yağış Yok":
+            risks.append(ml_event)
+            if any(k in ml_event for k in ("Kar", "Tipi", "Donan Yağmur", "Dolu", "Fırtına")):
+                risk_level = 2
+            else:
+                risk_level = max(risk_level, 1)
 
-        if raw_t <= 1.0 and (rh >= 80 or precip > 0):
-            risks.append("🧊 Gizli Buzlanma (Kara Buz)")
+        if raw_t <= 1.0 and (rh >= 78.0 or precip > 0.0):
+            if "Buzlanma" not in " ".join(risks):
+                risks.append("🧊 Gizli Buzlanma (Kara Buz)")
             risk_level = 2
 
-        if gust >= 50.0:
-            risks.append("💨 Geçit Yan Rüzgâr Savrulması")
-            risk_level = max(risk_level, 2 if gust >= 55 else 1)
+        if gust >= 48.0:
+            if "Fırtına" not in " ".join(risks):
+                risks.append("💨 Geçit Yan Rüzgâr Savrulması")
+            risk_level = max(risk_level, 2 if gust >= 54.0 else 1)
 
-        if (raw_t - dew) <= 1.4:
+        if (raw_t - dew) <= 1.3 and "Sis" not in " ".join(risks):
             risks.append("🌫️ Vadi Sisi / Düşük Görüş")
             risk_level = max(risk_level, 1)
 
+        if ml_risk_pct >= max(62.0, opt_thr_wp + 15.0):
+            risk_level = 2
+        elif ml_risk_pct >= opt_thr_wp:
+            risk_level = max(risk_level, 1)
+
         if not risks:
-            risks.append("✅ Yol Zemini Açık")
+            risks.append(f"✅ Yol Açık (ML Risk: %{ml_risk_pct:.0f})")
 
         place_short = topo["place_title"].split("•")[-1].strip() if topo["place_title"] != "GPS Konumu" else f"{km_mark}. km"
         segments.append({
@@ -508,6 +493,8 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
             "precip": round(precip, 1),
             "snow": round(snow, 1),
             "gust": round(gust, 0),
+            "ml_risk_pct": round(ml_risk_pct, 1),
+            "station_ref": f"{nearest_loc.display_name} ({nearest_km:.1f} km)",
             "risks": risks,
             "risk_level": risk_level,
         })
@@ -1566,6 +1553,8 @@ def log_validation_entry(
         )
         conn.commit()
         conn.close()
+        # NOT: Model eğitimi yalnızca GitHub Actions tarafından (`src/train.py`) yürütülür;
+        # Streamlit kullanıcı oturumunu dondurmamak için buradan eğitim tetiklenmez.
     except Exception:
         pass
 
@@ -1731,9 +1720,16 @@ def fetch_live_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ, location_tag="merkez"):
             "soil_temperature_0cm",
             "freezing_level_height",
             "temperature_850hPa",
+            "temperature_700hPa",
             "temperature_500hPa",
+            "relative_humidity_850hPa",
+            "relative_humidity_700hPa",
             "precipitation",
+            "snowfall",
             "cloud_cover",
+            "cloud_cover_low",
+            "cloud_cover_mid",
+            "cloud_cover_high",
             "visibility",
             "shortwave_radiation",
             "cape",
@@ -1749,7 +1745,7 @@ def fetch_live_forecast(lat=LAT_MERKEZ, lon=LON_MERKEZ, location_tag="merkez"):
     }
 
     os.makedirs("data", exist_ok=True)
-    cache_path = f"data/last_forecast_{location_tag}.json"
+    cache_path = f"data/last_forecast_v6_{location_tag}.json"
 
     try:
         response = requests.get(url, params=params, timeout=8)
@@ -1974,406 +1970,313 @@ elif metar["status"] == "degraded" and metar["warnings"]:
     st.error(f"⚠️ **SANITY CHECK UYARISI:** {' | '.join(metar['warnings'])}")
 
 # ==============================================================================
-# 🥊 MODEL KIYASLAMA ARENASI (ÇİFT REFERANS NOKTALI)
+# 🥊 MODEL KIYASLAMA ARENASI (16 GERÇEK İSTASYON & TEK BİRLEŞİK ML DOĞRULAMA MOTORU)
 # ==============================================================================
 if mode == "Model Kıyaslama Arenası":
-    st.subheader("🥊 Model Kıyaslama Arenası: Kim Daha İyi Tutturdu?")
+    st.subheader("🥊 Model Kıyaslama Arenası: Gerçek İstasyon Ölçümlerine Karşı")
 
-    arena_loc = st.radio(
-        "📍 Doğrulama Referans Noktası:",
-        [
-            "🛫 Erhaç Havalimanı (LTAT - Doğrudan İstasyon Ölçümü)",
-            "🏢 Malatya Merkez (Fiziksel Mikroklima Transferli)",
-        ],
-        horizontal=True,
-    )
-    is_merkez_arena = "Malatya Merkez" in arena_loc
+    arena_loc_keys = all_active_location_keys()
+    arena_loc_labels = {
+        k: f"{'🛫 ' if k == 'erhac' else '📡 '}{ACTIVE_LOCATIONS[k].display_name} ({ACTIVE_LOCATIONS[k].ground_truth_source.upper()})"
+        for k in arena_loc_keys
+    }
+    col_ar_loc, col_ar_param = st.columns([1.4, 1.8])
+    with col_ar_loc:
+        picked_arena_key = st.selectbox(
+            "📍 Doğrulama İstasyonu (Gerçek Yer Ölçümü):",
+            options=arena_loc_keys,
+            index=0,
+            format_func=lambda k: arena_loc_labels[k],
+        )
+    arena_loc_cfg = ACTIVE_LOCATIONS[picked_arena_key]
+    ref_label = arena_loc_cfg.display_name
 
-    with st.spinner("Modeller ve yer telemetrisi karşılaştırılıyor..."):
-        if is_merkez_arena:
-            df_raw, last_update = fetch_live_forecast(LAT_MERKEZ, LON_MERKEZ, "merkez")
-        else:
-            df_raw, last_update = fetch_live_forecast(LAT_ERHAC, LON_ERHAC, "erhac")
+    with col_ar_param:
+        selected_param = st.radio(
+            "Kıyaslanacak Değişken:",
+            [
+                "🌡️ Hava Sıcaklığı (°C)",
+                "💨 Rüzgâr / Hamle (km/s)",
+                "🏆 Bileşik Hata Skoru (sMAE)",
+            ],
+            horizontal=True,
+        )
+
+    with st.spinner(f"{ref_label} için NWP modelleri, MetaCast ML ve gerçek istasyon arşivi eşleştiriliyor..."):
+        df_raw, last_update = fetch_live_forecast(arena_loc_cfg.lat, arena_loc_cfg.lon, f"arena_{arena_loc_cfg.key}")
 
     if df_raw is None or df_raw.empty or "time" not in df_raw.columns:
-        st.error("Karşılaştırma için tahmin verisi alınamadı ve yerel önbellek bulunamadı.")
+        st.error("Karşılaştırma için tahmin verisi alınamadı.")
         st.stop()
 
-    now_real_dt = datetime.now(TR_TZ).replace(tzinfo=None)
-    now_hour_floor = now_real_dt.replace(minute=0, second=0, microsecond=0)
-    cur_h = now_real_dt.hour
-    now_idx = next((i for i, t in enumerate(df_raw["time"]) if t == now_hour_floor), min(72 + cur_h, len(df_raw) - 1))
-    obs_pres_station = qnh_to_station_hpa(obs_pres, 950.0 if is_merkez_arena else 862.0)
+    ml_arena = predict_location_hourly(df_raw, arena_loc_cfg.key, exact_point_mode=False)
+    atm_arena = ml_arena["atm"]
+    meta_arena = ml_arena["model_meta"]
 
-    wdir_now = float(get_clean_series(df_raw, "wind_direction_10m_ecmwf_ifs", 0.0).iloc[now_idx])
-    c_now = float(get_clean_series(df_raw, "cloud_cover_ecmwf_ifs", 20.0).iloc[now_idx])
+    wind_is_gust = arena_loc_cfg.ground_truth_source == "metar"
+    wind_var_label = "Rüzgâr Hamlesi (km/s)" if wind_is_gust else "Sürekli Rüzgâr Hızı (km/s, MGM ws×3.6)"
 
-    if is_merkez_arena:
-        obs_t_ref, obs_g_ref, _ = transfer_erhac_to_merkez(
-            erhac_temp=obs_temp,
-            erhac_gust=obs_gust,
-            erhac_precip=0.0,
-            wind_dir=wdir_now,
-            cloud_cover=c_now,
-            hour=now_real_dt.hour,
-        )
-        obs_g_ref = obs_g_ref if obs_g_ref is not None else obs_gust
-        ref_label = "🏢 Merkez (Transfer)"
-        protocol_note = "Erhaç (LTAT) yer ölçümü; rakım farkı, şehir sürtünmesi ve Beydağları sönümleme katsayılarıyla Malatya Merkez'e uyarlanarak hakem kabul edilir."
+    # Gerçek istasyon gözlemlerini tek bir saatlik sözlükte birleştir (asla başka istasyon karıştırılmaz!)
+    obs_by_hour: dict[str, dict[str, float | None]] = {}
+    if arena_loc_cfg.ground_truth_source == "metar":
+        ltat_96h = fetch_ltat_24h_metar_history()
+        for hk_96, rec_96 in ltat_96h.items():
+            obs_by_hour[hk_96[:13]] = {"temp": rec_96.get("temp"), "wind": rec_96.get("gust")}
+        if os.path.exists("data/metacast_logs.db"):
+            try:
+                conn_ar = sqlite3.connect("data/metacast_logs.db")
+                df_vl = pd.read_sql_query(
+                    "SELECT timestamp, obs_temp, obs_gust, mc_temp, ecmwf_temp, gfs_temp, icon_temp, "
+                    "mc_gust, ecmwf_gust, gfs_gust, icon_gust FROM validation_logs "
+                    "WHERE obs_temp IS NOT NULL OR obs_gust IS NOT NULL ORDER BY id ASC",
+                    conn_ar,
+                )
+                conn_ar.close()
+                for _, vr in df_vl.iterrows():
+                    hk_v = str(vr["timestamp"])[:13]
+                    prev_o = obs_by_hour.get(hk_v, {})
+                    obs_by_hour[hk_v] = {
+                        "temp": float(vr["obs_temp"]) if pd.notna(vr.get("obs_temp")) else prev_o.get("temp"),
+                        "wind": float(vr["obs_gust"]) if pd.notna(vr.get("obs_gust")) else prev_o.get("wind"),
+                        "db_mc_t": float(vr["mc_temp"]) if pd.notna(vr.get("mc_temp")) else None,
+                        "db_ec_t": float(vr["ecmwf_temp"]) if pd.notna(vr.get("ecmwf_temp")) else None,
+                        "db_gf_t": float(vr["gfs_temp"]) if pd.notna(vr.get("gfs_temp")) else None,
+                        "db_ic_t": float(vr["icon_temp"]) if pd.notna(vr.get("icon_temp")) else None,
+                        "db_mc_w": float(vr["mc_gust"]) if pd.notna(vr.get("mc_gust")) else None,
+                        "db_ec_w": float(vr["ecmwf_gust"]) if pd.notna(vr.get("ecmwf_gust")) else None,
+                        "db_gf_w": float(vr["gfs_gust"]) if pd.notna(vr.get("gfs_gust")) else None,
+                        "db_ic_w": float(vr["icon_gust"]) if pd.notna(vr.get("icon_gust")) else None,
+                    }
+            except Exception:
+                pass
     else:
-        obs_g_ref = obs_gust
-        obs_t_ref = obs_temp
-        ref_label = "🛫 Erhaç (LTAT)"
-        protocol_note = "Erhaç Havalimanı (LTAT) yer istasyonunun ham fiziksel telemetrisi doğrudan hakem kabul edilir ve Erhaç koordinatı tahminleriyle yarıştırılır."
+        if os.path.exists("data/metacast_logs.db") and arena_loc_cfg.mgm_feed_staind:
+            try:
+                conn_mg = sqlite3.connect("data/metacast_logs.db")
+                df_mg = pd.read_sql_query(
+                    "SELECT rasat_t_raw, tarih_raw, captured_at_utc, raw_fields_json "
+                    "FROM mgm_raw_observations WHERE feed_staind = ? ORDER BY id ASC",
+                    conn_mg,
+                    params=(arena_loc_cfg.mgm_feed_staind,),
+                )
+                conn_mg.close()
+                for _, mr in df_mg.iterrows():
+                    fields = json.loads(mr["raw_fields_json"]) if mr["raw_fields_json"] else {}
+                    parsed = parse_mgm_observation_fields(fields)
+                    if parsed["temp_c"] is None and parsed["wind_kmh"] is None:
+                        continue
+                    dt_u = parse_mgm_utc_timestamp(mr.get("rasat_t_raw")) or parse_mgm_utc_timestamp(mr.get("tarih_raw"))
+                    if dt_u is None:
+                        ts_c = pd.to_datetime(mr.get("captured_at_utc"), utc=True, errors="coerce")
+                        if pd.isna(ts_c):
+                            continue
+                        dt_u = ts_c.to_pydatetime()
+                    hk_m = dt_u.astimezone(TR_TZ).strftime("%Y-%m-%d %H")
+                    obs_by_hour[hk_m] = {"temp": parsed["temp_c"], "wind": parsed["wind_kmh"]}
+            except Exception:
+                pass
+
+    # `station_hourly_verification` tablosundaki arşivlenmiş çoklu istasyon kayıtlarını da ekle
+    if os.path.exists("data/metacast_logs.db"):
+        try:
+            conn_sh = sqlite3.connect("data/metacast_logs.db")
+            has_sh = conn_sh.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='station_hourly_verification'"
+            ).fetchone()
+            if has_sh:
+                df_sh = pd.read_sql_query(
+                    "SELECT hour_tr, obs_temp_c, obs_wind_kmh, obs_gust_kmh, "
+                    "mc_temp_c, ecmwf_temp_c, gfs_temp_c, icon_temp_c, "
+                    "mc_wind_kmh, ecmwf_wind_kmh, gfs_wind_kmh, icon_wind_kmh, "
+                    "mc_gust_kmh, ecmwf_gust_kmh, gfs_gust_kmh, icon_gust_kmh "
+                    "FROM station_hourly_verification WHERE location_key = ?",
+                    conn_sh,
+                    params=(arena_loc_cfg.key,),
+                )
+                for _, sr in df_sh.iterrows():
+                    hk_s = str(sr["hour_tr"])[:13]
+                    w_obs = sr["obs_gust_kmh"] if wind_is_gust else sr["obs_wind_kmh"]
+                    if pd.isna(sr.get("obs_temp_c")) and pd.isna(w_obs):
+                        continue
+                    obs_by_hour[hk_s] = {
+                        "temp": float(sr["obs_temp_c"]) if pd.notna(sr.get("obs_temp_c")) else None,
+                        "wind": float(w_obs) if pd.notna(w_obs) else None,
+                        "db_mc_t": float(sr["mc_temp_c"]) if pd.notna(sr.get("mc_temp_c")) else None,
+                        "db_ec_t": float(sr["ecmwf_temp_c"]) if pd.notna(sr.get("ecmwf_temp_c")) else None,
+                        "db_gf_t": float(sr["gfs_temp_c"]) if pd.notna(sr.get("gfs_temp_c")) else None,
+                        "db_ic_t": float(sr["icon_temp_c"]) if pd.notna(sr.get("icon_temp_c")) else None,
+                        "db_mc_w": float(sr["mc_gust_kmh" if wind_is_gust else "mc_wind_kmh"]) if pd.notna(sr.get("mc_gust_kmh" if wind_is_gust else "mc_wind_kmh")) else None,
+                        "db_ec_w": float(sr["ecmwf_gust_kmh" if wind_is_gust else "ecmwf_wind_kmh"]) if pd.notna(sr.get("ecmwf_gust_kmh" if wind_is_gust else "ecmwf_wind_kmh")) else None,
+                        "db_gf_w": float(sr["gfs_gust_kmh" if wind_is_gust else "gfs_wind_kmh"]) if pd.notna(sr.get("gfs_gust_kmh" if wind_is_gust else "gfs_wind_kmh")) else None,
+                        "db_ic_w": float(sr["icon_gust_kmh" if wind_is_gust else "icon_wind_kmh"]) if pd.notna(sr.get("icon_gust_kmh" if wind_is_gust else "icon_wind_kmh")) else None,
+                    }
+            conn_sh.close()
+        except Exception:
+            pass
+
+    now_real_dt = datetime.now(TR_TZ).replace(tzinfo=None)
+    mos_badge = "🟢 Sayısal MOS ML Aktif" if meta_arena["temp_ml_active"] else "🟡 MOS Gözlem Biriktiriyor (Fiziksel NWP Bazı)"
 
     st.markdown(
         f"""
         <div class="benchmark-box">
-            <h5 style="margin: 0 0 6px 0; color: #ffb74d;">🎯 Bilimsel Doğrulama Protokolü</h5>
-            <div style="font-size: 0.88rem; line-height: 1.5; color: #eceff1;">
-- <strong>Seçili Hakem:</strong> <code>{ref_label}</code> — {protocol_note}<br>
-- <strong>Kural:</strong> İleri tarihli saatlerde henüz yer ölçümü yapılamayacağından yalnızca model tahminleri sunulur; maç skoru geçmiş ve anlık saatler üzerinden hesaplanır.
+            <h5 style="margin: 0 0 6px 0; color: #ffb74d;">🎯 Tek Motorlu Bilimsel Doğrulama Protokolü</h5>
+            <div style="font-size: 0.86rem; line-height: 1.5; color: #eceff1;">
+- <strong>Hakem İstasyon:</strong> <code>{ref_label}</code> — Yalnızca bu istasyonun kendi gerçek ölçümleri kullanılır (başka konum transferi yapılmaz).<br>
+- <strong>Sayısal Motor Durumu:</strong> <code>{mos_badge}</code> • Rüzgâr Karşılaştırması: <code>{wind_var_label}</code>.<br>
+- <strong>Tutarlılık Garantisi:</strong> Üstteki Kümülatif Arşiv ile alttaki Saatlik Karne <strong>aynı tek doğrulama motorundan</strong> beslenir.
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    selected_param = st.radio(
-        "Kıyaslanacak Meteorolojik Durum:",
-        [
-            "🏆 Bileşik Genel Başarı (Normalize)",
-            "💨 Rüzgâr Hamlesi (km/s)",
-            "🌡️ Hava Sıcaklığı (°C)",
-            "🌧️ Yağış Miktarı (mm)",
-            "⏱️ Yüzey Basıncı (hPa)",
-        ],
-        horizontal=True,
-    )
+    # TEK BİRLEŞİK DOĞRULAMA HAVUZU (Açık 10 günlük pencere + Veritabanı geçmişi)
+    unified_rows = []
+    window_hours_seen = set()
 
-    ec_g_now = float(get_clean_series(df_raw, "wind_gusts_10m_ecmwf_ifs", 0.0).iloc[now_idx])
-    gfs_g_now = float(get_clean_series(df_raw, "wind_gusts_10m_gfs_seamless", 0.0, fallback_series=get_clean_series(df_raw, "wind_gusts_10m_ecmwf_ifs", 0.0)).iloc[now_idx])
-    icon_g_now = float(get_clean_series(df_raw, "wind_gusts_10m_icon_seamless", 0.0, fallback_series=get_clean_series(df_raw, "wind_gusts_10m_ecmwf_ifs", 0.0)).iloc[now_idx])
+    for idx_r in range(len(df_raw)):
+        dt_r = pd.to_datetime(df_raw["time"].iloc[idx_r])
+        hk_r = dt_r.strftime("%Y-%m-%d %H")
+        window_hours_seen.add(hk_r)
 
-    model_gusts = sorted([ec_g_now, gfs_g_now, icon_g_now])
-    median_gust = model_gusts[1]
-    mean_gust = sum(model_gusts) / 3.0
-    model_spread = model_gusts[2] - model_gusts[0]
-
-    base_gust = (median_gust * 0.70) + (mean_gust * 0.30) if model_spread > 8.0 else mean_gust
-    blk_now = float(calculate_gaussian_blockage(wdir_now))
-    drag_coeff = 0.28 if is_merkez_arena else 0.16
-    mountain_drag = (1.0 - drag_coeff * blk_now) if (blk_now >= 0.55 and base_gust >= 25.0) else 1.0
-    mc_g_now = round(base_gust * mountain_drag, 1)
-
-    ec_t_now = float(get_clean_series(df_raw, "temperature_2m_ecmwf_ifs", 15.0).iloc[now_idx])
-    gfs_t_now = float(get_clean_series(df_raw, "temperature_2m_gfs_seamless", 15.0, fallback_series=get_clean_series(df_raw, "temperature_2m_ecmwf_ifs", 15.0)).iloc[now_idx])
-    icon_t_now = float(get_clean_series(df_raw, "temperature_2m_icon_seamless", 15.0, fallback_series=get_clean_series(df_raw, "temperature_2m_ecmwf_ifs", 15.0)).iloc[now_idx])
-
-    model_temps = sorted([ec_t_now, gfs_t_now, icon_t_now])
-    median_t = model_temps[1]
-    mean_t = sum(model_temps) / 3.0
-    t_spread = model_temps[2] - model_temps[0]
-
-    base_t = (median_t * 0.70) + (mean_t * 0.30) if t_spread > 3.0 else mean_t
-    is_night_now = (now_real_dt.hour >= 21) or (now_real_dt.hour <= 7)
-    inv_cooling = (1.1 if is_merkez_arena else 0.7) if (is_night_now and c_now <= 35) else 0.0
-    mc_t_now = round(base_t - inv_cooling, 1)
-
-    # LTAT sivil METAR raporları saatlik mm yağış miktarı yayımlamaz; yalnızca kuru hava (yağış yok) kesin ölçülebilir
-    has_active_metar_precip = bool(metar.get("is_rain") or metar.get("is_snow") or metar.get("is_hail"))
-    obs_precip_now = None if (metar["status"] == "offline" or has_active_metar_precip) else 0.0
-
-    ec_p_now = float(get_clean_series(df_raw, "precipitation_ecmwf_ifs", 0.0).iloc[now_idx])
-    gfs_p_now = float(get_clean_series(df_raw, "precipitation_gfs_seamless", 0.0, fallback_series=get_clean_series(df_raw, "precipitation_ecmwf_ifs", 0.0)).iloc[now_idx])
-    icon_p_now = float(get_clean_series(df_raw, "precipitation_icon_seamless", 0.0, fallback_series=get_clean_series(df_raw, "precipitation_ecmwf_ifs", 0.0)).iloc[now_idx])
-
-    model_precips = sorted([ec_p_now, gfs_p_now, icon_p_now])
-    median_p = model_precips[1]
-    mean_p = sum(model_precips) / 3.0
-    rain_model_count = sum(1 for p in model_precips if p >= 0.1)
-
-    base_p = median_p if rain_model_count <= 1 else (median_p * 0.60) + (mean_p * 0.40)
-    rain_shadow = 0.78 if (blk_now >= 0.65 and base_p > 0.2) else 1.0
-    mc_precip_now = round(base_p * rain_shadow, 1)
-
-    ec_pres_now = float(get_clean_series(df_raw, "surface_pressure_ecmwf_ifs", 1013.25).iloc[now_idx])
-    gfs_pres_now = float(get_clean_series(df_raw, "surface_pressure_gfs_seamless", 1013.25, fallback_series=get_clean_series(df_raw, "surface_pressure_ecmwf_ifs", 1013.25)).iloc[now_idx])
-    icon_pres_now = float(get_clean_series(df_raw, "surface_pressure_icon_seamless", 1013.25, fallback_series=get_clean_series(df_raw, "surface_pressure_ecmwf_ifs", 1013.25)).iloc[now_idx])
-
-    model_pressures = sorted([ec_pres_now, gfs_pres_now, icon_pres_now])
-    median_pres = model_pressures[1]
-    mean_pres = sum(model_pressures) / 3.0
-    pres_spread = model_pressures[2] - model_pressures[0]
-
-    base_pres = (median_pres * 0.70) + (mean_pres * 0.30) if pres_spread > 3.0 else mean_pres
-    mc_pres_now = round(base_pres, 1)
-
-    if "Rüzg" in selected_param:
-        param_unit = "km/s"
-        ref_val = obs_g_ref
-        v_mc, v_ec, v_gfs, v_icon = mc_g_now, ec_g_now, gfs_g_now, icon_g_now
-    elif "Sıcak" in selected_param:
-        param_unit = "°C"
-        ref_val = obs_t_ref
-        v_mc, v_ec, v_gfs, v_icon = mc_t_now, ec_t_now, gfs_t_now, icon_t_now
-    elif "Yağış" in selected_param:
-        param_unit = "mm"
-        ref_val = obs_precip_now
-        v_mc, v_ec, v_gfs, v_icon = mc_precip_now, ec_p_now, gfs_p_now, icon_p_now
-    elif "Basınç" in selected_param:
-        param_unit = "hPa"
-        ref_val = obs_pres_station
-        v_mc, v_ec, v_gfs, v_icon = mc_pres_now, ec_pres_now, gfs_pres_now, icon_pres_now
-    else:
-        # Bileşik puan bu sürümde bilimsel olarak doğrulanmadığı için hesaplanmaz.
-        param_unit = "Puan"
-        v_mc = v_ec = v_gfs = v_icon = ref_val = None
-
-    st.markdown("##### ⚡ Anlık Model / Gözlem Görünümü")
-    m1, m2, m3, m4, m5 = st.columns(5)
-
-    def _arena_number(value):
-        """Yalnızca sonlu sayısal değerleri döndürür; eksik veriyi sayı gibi biçimlendirmez."""
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return None
-        return number if math.isfinite(number) else None
-
-    def _arena_text(value, unit):
-        number = _arena_number(value)
-        return f"{number:.1f} {unit}" if number is not None else "Veri yok"
-
-    past_logs_dict = {}
-    try:
-        conn_arena = sqlite3.connect("data/metacast_logs.db")
-        logs_df = pd.read_sql_query(
-            "SELECT timestamp, obs_gust, obs_temp, active_hazards FROM validation_logs ORDER BY id DESC LIMIT 300",
-            conn_arena,
-        )
-        conn_arena.close()
-    except Exception:
-        logs_df = get_all_logs()
-
-    if not logs_df.empty and "timestamp" in logs_df.columns:
-        for _, log_r in logs_df.iloc[::-1].iterrows():
-            ts_str = str(log_r["timestamp"])[:13]
-            haz_txt = str(log_r.get("active_hazards") or "")
-            past_logs_dict[ts_str] = {
-                "gust": float(log_r["obs_gust"]) if pd.notna(log_r.get("obs_gust")) else None,
-                "temp": float(log_r["obs_temp"]) if pd.notna(log_r.get("obs_temp")) else None,
-                "precip": 0.0 if haz_txt == "METAR'da belirtilen tehlike kodu yok" else None,
-            }
-    ltat_24h_hist = fetch_ltat_24h_metar_history()
-
-    # Şimdiye kadarki tüm doğrulanmış saatler üzerinden kümülatif başarı özeti
-    cum_wins = {"MetaCast": 0.0, "ECMWF": 0.0, "GFS": 0.0, "ICON": 0.0}
-    cum_err_sum = {"MetaCast": 0.0, "ECMWF": 0.0, "GFS": 0.0, "ICON": 0.0}
-    cum_verified_hours = 0
-    total_db_obs_count = len(past_logs_dict)
-
-    try:
-        conn_cum = sqlite3.connect("data/metacast_logs.db")
-        db_cols = [c[1] for c in conn_cum.execute("PRAGMA table_info(validation_logs)").fetchall()]
-        has_db_models = all(
-            col in db_cols
-            for col in ("obs_temp", "mc_temp", "ecmwf_temp", "gfs_temp", "icon_temp")
-        )
-        if has_db_models:
-            df_db_all = pd.read_sql_query(
-                "SELECT timestamp, obs_temp, obs_gust, mc_temp, ecmwf_temp, gfs_temp, icon_temp, "
-                "mc_gust, ecmwf_gust, gfs_gust, icon_gust FROM validation_logs "
-                "WHERE obs_temp IS NOT NULL OR obs_gust IS NOT NULL",
-                conn_cum,
-            )
+        obs_rec = obs_by_hour.get(hk_r, {})
+        # Anlık saat için canlı METAR yedeği
+        if arena_loc_cfg.key == "erhac" and hk_r == now_real_dt.strftime("%Y-%m-%d %H") and metar.get("status") != "offline":
+            o_t = obs_temp if obs_temp is not None else obs_rec.get("temp")
+            o_w = obs_gust if obs_gust is not None else obs_rec.get("wind")
         else:
-            df_db_all = pd.DataFrame()
-        conn_cum.close()
-    except Exception:
-        df_db_all = pd.DataFrame()
+            o_t = obs_rec.get("temp")
+            o_w = obs_rec.get("wind")
 
-    seen_cum_hours = set()
-    if not df_db_all.empty:
-        for _, dbr in df_db_all.iterrows():
-            hk_db = str(dbr["timestamp"])[:13]
-            if hk_db in seen_cum_hours:
+        mc_w_val = float(ml_arena["gust_kmh" if wind_is_gust else "wind_kmh"][idx_r])
+        ec_w_val = float(atm_arena["ec_g" if wind_is_gust else "ec_w"][idx_r])
+        gf_w_val = float(atm_arena["gfs_g" if wind_is_gust else "gfs_w"][idx_r])
+        ic_w_val = float(atm_arena["icon_g" if wind_is_gust else "icon_w"][idx_r])
+
+        unified_rows.append({
+            "dt": dt_r,
+            "date": dt_r.date(),
+            "hk": hk_r,
+            "in_live_window": True,
+            "obs_t": o_t,
+            "obs_w": o_w,
+            "mc_t": float(ml_arena["temp_c"][idx_r]),
+            "ec_t": float(atm_arena["ec_t"][idx_r]),
+            "gf_t": float(atm_arena["gfs_t"][idx_r]),
+            "ic_t": float(atm_arena["icon_t"][idx_r]),
+            "mc_w": mc_w_val,
+            "ec_w": ec_w_val,
+            "gf_w": gf_w_val,
+            "ic_w": ic_w_val,
+        })
+
+    # Canlı 10 günlük pencereden daha eski veritabanı kayıtlarını da kümülatif havuza dahil et
+    for hk_old, rec_old in sorted(obs_by_hour.items()):
+        if hk_old in window_hours_seen:
+            continue
+        if rec_old.get("db_mc_t") is not None and rec_old.get("db_ec_t") is not None:
+            dt_old = pd.to_datetime(hk_old + ":00", errors="coerce")
+            if pd.isna(dt_old):
                 continue
-            errs_h = {"MetaCast": [], "ECMWF": [], "GFS": [], "ICON": []}
-            if pd.notna(dbr.get("obs_temp")) and pd.notna(dbr.get("mc_temp")):
-                ot = float(dbr["obs_temp"])
-                errs_h["MetaCast"].append(abs(float(dbr["mc_temp"]) - ot) / 2.0)
-                errs_h["ECMWF"].append(abs(float(dbr["ecmwf_temp"]) - ot) / 2.0)
-                errs_h["GFS"].append(abs(float(dbr["gfs_temp"]) - ot) / 2.0)
-                errs_h["ICON"].append(abs(float(dbr["icon_temp"]) - ot) / 2.0)
-            if pd.notna(dbr.get("obs_gust")) and pd.notna(dbr.get("mc_gust")):
-                og = float(dbr["obs_gust"])
-                errs_h["MetaCast"].append(abs(float(dbr["mc_gust"]) - og) / 10.0)
-                errs_h["ECMWF"].append(abs(float(dbr["ecmwf_gust"]) - og) / 10.0)
-                errs_h["GFS"].append(abs(float(dbr["gfs_gust"]) - og) / 10.0)
-                errs_h["ICON"].append(abs(float(dbr["icon_gust"]) - og) / 10.0)
-            if errs_h["MetaCast"]:
-                seen_cum_hours.add(hk_db)
-                cum_verified_hours += 1
-                mean_h = {m: float(np.mean(v)) for m, v in errs_h.items()}
-                for m, val_e in mean_h.items():
-                    cum_err_sum[m] += val_e
-                best_e = min(mean_h.values())
-                winners_h = [m for m, val_e in mean_h.items() if abs(val_e - best_e) < 1e-6]
-                for w_m in winners_h:
-                    cum_wins[w_m] += 1.0 / len(winners_h)
+            unified_rows.append({
+                "dt": dt_old,
+                "date": dt_old.date(),
+                "hk": hk_old,
+                "in_live_window": False,
+                "obs_t": rec_old.get("temp"),
+                "obs_w": rec_old.get("wind"),
+                "mc_t": rec_old.get("db_mc_t"),
+                "ec_t": rec_old.get("db_ec_t"),
+                "gf_t": rec_old.get("db_gf_t"),
+                "ic_t": rec_old.get("db_ic_t"),
+                "mc_w": rec_old.get("db_mc_w"),
+                "ec_w": rec_old.get("db_ec_w"),
+                "gf_w": rec_old.get("db_gf_w"),
+                "ic_w": rec_old.get("db_ic_w"),
+            })
 
-    def _clean_mval(val):
-        try:
-            f = float(val)
-            return f if np.isfinite(f) else None
-        except (TypeError, ValueError):
-            return None
+    def _score_arena_subset(rows_sub: list[dict], param_mode: str):
+        models = ("MetaCast", "ECMWF", "GFS", "ICON")
+        wins = {m: 0.0 for m in models}
+        err_sums = {m: 0.0 for m in models}
+        bias_sums = {m: 0.0 for m in models}
+        count = 0
 
-    # Açık NWP penceresindeki (son 5 gün) geçmiş saatleri de eksikse kümülatif havuza ekle
-    for _, r_all in df_raw.iterrows():
-        dt_all = pd.to_datetime(r_all["time"])
-        if dt_all > now_real_dt:
-            continue
-        hk_all = dt_all.strftime("%Y-%m-%d %H")
-        if hk_all in seen_cum_hours:
-            continue
+        for r in rows_sub:
+            if r["dt"] > now_real_dt:
+                continue
+            if "Sıcak" in param_mode:
+                if r["obs_t"] is None or any(r[k] is None for k in ("mc_t", "ec_t", "gf_t", "ic_t")):
+                    continue
+                ref = float(r["obs_t"])
+                vals = {"MetaCast": float(r["mc_t"]), "ECMWF": float(r["ec_t"]), "GFS": float(r["gf_t"]), "ICON": float(r["ic_t"])}
+                errs = {m: abs(v - ref) for m, v in vals.items()}
+                biases = {m: (v - ref) for m, v in vals.items()}
+                tol = 0.05
+            elif "Rüzg" in param_mode:
+                if r["obs_w"] is None or any(r[k] is None for k in ("mc_w", "ec_w", "gf_w", "ic_w")):
+                    continue
+                ref = float(r["obs_w"])
+                vals = {"MetaCast": float(r["mc_w"]), "ECMWF": float(r["ec_w"]), "GFS": float(r["gf_w"]), "ICON": float(r["ic_w"])}
+                errs = {m: abs(v - ref) for m, v in vals.items()}
+                biases = {m: (v - ref) for m, v in vals.items()}
+                tol = 0.10
+            else:
+                parts = {m: [] for m in models}
+                if r["obs_t"] is not None and all(r[k] is not None for k in ("mc_t", "ec_t", "gf_t", "ic_t")):
+                    for m, k in zip(models, ("mc_t", "ec_t", "gf_t", "ic_t")):
+                        parts[m].append(abs(float(r[k]) - float(r["obs_t"])) / 2.0)
+                if r["obs_w"] is not None and all(r[k] is not None for k in ("mc_w", "ec_w", "gf_w", "ic_w")):
+                    for m, k in zip(models, ("mc_w", "ec_w", "gf_w", "ic_w")):
+                        parts[m].append(abs(float(r[k]) - float(r["obs_w"])) / 8.0)
+                if not parts["MetaCast"]:
+                    continue
+                errs = {m: float(np.mean(parts[m])) for m in models}
+                biases = {m: 0.0 for m in models}
+                tol = 0.02
 
-        o_t_all, o_g_all, o_pr_all, o_p_all = None, None, None, None
-        if hk_all in ltat_24h_hist:
-            m_rec = ltat_24h_hist[hk_all]
-            o_t_all, o_g_all = m_rec.get("temp"), m_rec.get("gust")
-            o_pr_all = m_rec.get("precip")
-            o_p_all = qnh_to_station_hpa(m_rec.get("pres"), 950.0 if is_merkez_arena else 862.0)
-        elif hk_all in past_logs_dict:
-            o_t_all = past_logs_dict[hk_all].get("temp")
-            o_g_all = past_logs_dict[hk_all].get("gust")
-            o_pr_all = past_logs_dict[hk_all].get("precip")
+            count += 1
+            for m in models:
+                err_sums[m] += errs[m]
+                bias_sums[m] += biases[m]
+            best_e = min(errs.values())
+            tied = [m for m, e in errs.items() if abs(e - best_e) <= tol]
+            for tm in tied:
+                wins[tm] += 1.0 / len(tied)
 
-        if o_t_all is None and o_g_all is None and o_pr_all is None and o_p_all is None:
-            continue
+        return count, wins, err_sums, bias_sums
 
-        w_dir_all = _clean_mval(r_all.get("wind_direction_10m_ecmwf_ifs")) or _clean_mval(r_all.get("wind_direction_10m_gfs_seamless")) or 0.0
-        c_cov_all = _clean_mval(r_all.get("cloud_cover_ecmwf_ifs")) or _clean_mval(r_all.get("cloud_cover_gfs_seamless")) or 50.0
-        if is_merkez_arena and (o_t_all is not None or o_g_all is not None):
-            o_t_all, o_g_all, _ = transfer_erhac_to_merkez(o_t_all, o_g_all, 0.0, w_dir_all, c_cov_all, dt_all.hour)
+    cum_n, cum_wins, cum_errs, cum_biases = _score_arena_subset(unified_rows, selected_param)
+    unit_lbl = "°C" if "Sıcak" in selected_param else ("km/s" if "Rüzg" in selected_param else "σ")
 
-        errs_h = {"MetaCast": [], "ECMWF": [], "GFS": [], "ICON": []}
-        if o_t_all is not None:
-            et = _clean_mval(r_all.get("temperature_2m_ecmwf_ifs"))
-            gt = _clean_mval(r_all.get("temperature_2m_gfs_seamless"))
-            it = _clean_mval(r_all.get("temperature_2m_icon_seamless"))
-            valid_t = [v for v in (et, gt, it) if v is not None]
-            mct = float(np.median(valid_t)) if valid_t else None
-            for m, pv in (("MetaCast", mct), ("ECMWF", et), ("GFS", gt), ("ICON", it)):
-                if pv is not None:
-                    errs_h[m].append(abs(pv - o_t_all) / 2.0)
-        if o_g_all is not None:
-            eg = _clean_mval(r_all.get("wind_gusts_10m_ecmwf_ifs"))
-            gg = _clean_mval(r_all.get("wind_gusts_10m_gfs_seamless"))
-            ig = _clean_mval(r_all.get("wind_gusts_10m_icon_seamless"))
-            valid_g = [v for v in (eg, gg, ig) if v is not None]
-            mcg = (float(np.median(valid_g)) * (0.88 if is_merkez_arena else 1.0)) if valid_g else None
-            for m, pv in (("MetaCast", mcg), ("ECMWF", eg), ("GFS", gg), ("ICON", ig)):
-                if pv is not None:
-                    errs_h[m].append(abs(pv - o_g_all) / 10.0)
-        if o_pr_all is not None:
-            epr = _clean_mval(r_all.get("precipitation_ecmwf_ifs"))
-            gpr = _clean_mval(r_all.get("precipitation_gfs_seamless"))
-            ipr = _clean_mval(r_all.get("precipitation_icon_seamless"))
-            valid_pr = [v for v in (epr, gpr, ipr) if v is not None]
-            mcpr = (float(np.median(valid_pr)) * (0.78 if is_merkez_arena else 1.0)) if valid_pr else None
-            for m, pv in (("MetaCast", mcpr), ("ECMWF", epr), ("GFS", gpr), ("ICON", ipr)):
-                if pv is not None:
-                    errs_h[m].append(abs(pv - o_pr_all) / 1.5)
-        if o_p_all is not None:
-            ep = _clean_mval(r_all.get("surface_pressure_ecmwf_ifs"))
-            gp = _clean_mval(r_all.get("surface_pressure_gfs_seamless"))
-            ip = _clean_mval(r_all.get("surface_pressure_icon_seamless"))
-            valid_p = [v for v in (ep, gp, ip) if v is not None]
-            mcp = float(np.median(valid_p)) if valid_p else None
-            for m, pv in (("MetaCast", mcp), ("ECMWF", ep), ("GFS", gp), ("ICON", ip)):
-                if pv is not None:
-                    errs_h[m].append(abs(pv - o_p_all) / 3.0)
-
-        mean_h = {m: float(np.mean(v)) for m, v in errs_h.items() if v}
-        if "MetaCast" in mean_h and len(mean_h) >= 2:
-            seen_cum_hours.add(hk_all)
-            cum_verified_hours += 1
-            for m, val_e in mean_h.items():
-                cum_err_sum[m] += val_e
-            best_e = min(mean_h.values())
-            winners_h = [m for m, val_e in mean_h.items() if abs(val_e - best_e) < 1e-6]
-            for w_m in winners_h:
-                cum_wins[w_m] += 1.0 / len(winners_h)
-    st.markdown("### 📊 Şimdiye Kadarki Toplam Başarı Oranı (Kümülatif Arşiv)")
-    if cum_verified_hours > 0:
+    st.markdown("### 📊 Toplam Doğrulanmış Başarı (Kümülatif Arşiv)")
+    if cum_n > 0:
         cm1, cm2, cm3, cm4 = st.columns(4)
-        cm1.metric(
-            "🏆 MetaCast Toplam Başarı",
-            f"%{cum_wins['MetaCast'] / cum_verified_hours * 100:.1f}",
-            f"sMAE: {cum_err_sum['MetaCast'] / cum_verified_hours:.2f} σ",
-            delta_color="inverse",
-        )
-        cm2.metric(
-            "ECMWF Toplam",
-            f"%{cum_wins['ECMWF'] / cum_verified_hours * 100:.1f}",
-            f"sMAE: {cum_err_sum['ECMWF'] / cum_verified_hours:.2f} σ",
-            delta_color="inverse",
-        )
-        cm3.metric(
-            "GFS Toplam",
-            f"%{cum_wins['GFS'] / cum_verified_hours * 100:.1f}",
-            f"sMAE: {cum_err_sum['GFS'] / cum_verified_hours:.2f} σ",
-            delta_color="inverse",
-        )
-        cm4.metric(
-            "ICON Toplam",
-            f"%{cum_wins['ICON'] / cum_verified_hours * 100:.1f}",
-            f"sMAE: {cum_err_sum['ICON'] / cum_verified_hours:.2f} σ",
-            delta_color="inverse",
-        )
+        for col_m, m_name, badge in zip(
+            (cm1, cm2, cm3, cm4),
+            ("MetaCast", "ECMWF", "GFS", "ICON"),
+            ("🏆 MetaCast ML", "ECMWF", "GFS", "ICON"),
+        ):
+            mae_v = cum_errs[m_name] / cum_n
+            bias_v = cum_biases[m_name] / cum_n
+            bias_txt = f" | Yanlılık: {bias_v:+.2f}{unit_lbl}" if unit_lbl != "σ" else ""
+            col_m.metric(
+                badge,
+                f"%{cum_wins[m_name] / cum_n * 100:.1f}",
+                f"MAE: {mae_v:.2f} {unit_lbl}{bias_txt}",
+                delta_color="inverse",
+            )
         st.caption(
-            f"Toplam **{cum_verified_hours} doğrulanmış saat** üzerinden hesaplandı "
-            f"(SQLite arşivinde toplam {total_db_obs_count} istasyon kaydı mevcut). "
-            f"Düşük sMAE (σ) değeri gözleme daha yakın tahmini gösterir."
+            f"**{ref_label}** için toplam **{cum_n} doğrulanmış saat** üzerinden tek motorla hesaplandı "
+            f"(veritabanında bu istasyona ait toplam {len(obs_by_hour)} saatlik gözlem mevcut)."
         )
     else:
-        st.info(f"Arşivde {total_db_obs_count} istasyon ölçümü bulunuyor; çoklu model eşleşmesi biriktikçe kümülatif oran hesaplanacak.")
+        st.info(f"{ref_label} için seçili değişkende henüz eşleşen geçmiş gözlem saati bulunmuyor (toplam kayıt: {len(obs_by_hour)}).")
 
     st.markdown("---")
-    if True:
-        ref_number = _arena_number(ref_val)
-        model_values = [v_mc, v_ec, v_gfs, v_icon]
-        model_labels = ["MetaCast", "ECMWF", "GFS", "ICON"]
-        model_columns = [m2, m3, m4, m5]
-
-        if ref_number is None:
-            m1.metric(f"🚩 {ref_label}", "Ölçüm yok", delta="Referans veri alınamadı")
-            for column, label, value in zip(model_columns, model_labels, model_values):
-                column.metric(label, _arena_text(value, param_unit), delta="Karşılaştırma yapılamıyor")
-            st.warning(
-                f"Seçilen değişken için {ref_label} noktasından kullanılabilir bir gözlem alınamadı. "
-                "Bu nedenle tahmin farkı ve model sıralaması hesaplanmadı. Eksik gözlem sıfır kabul edilmedi."
-            )
-        else:
-            m1.metric(f"🚩 {ref_label}", _arena_text(ref_number, param_unit), delta="Referans ölçüm")
-            for column, label, value in zip(model_columns, model_labels, model_values):
-                model_number = _arena_number(value)
-                delta_text = (
-                    f"Anlık fark: {model_number - ref_number:+.1f} {param_unit}"
-                    if model_number is not None
-                    else "Tahmin verisi yok"
-                )
-                column.metric(label, _arena_text(model_number, param_unit), delta=delta_text, delta_color="inverse")
-
-            st.caption(
-                "Gösterilen farklar yalnızca anlık değerleri yan yana sunar. Tahmin saati ile gözlem saati "
-                "tam eşleştirilip geçmiş dönemlerde doğrulanana kadar model başarısı veya liderliği olarak yorumlanmamalıdır."
-            )
-
-    available_arena_dates = sorted(df_raw["time"].dt.date.unique())
-    arena_date_map = {"Tüm 7 Günlük Dönem": None}
+    available_arena_dates = sorted({r["date"] for r in unified_rows if r["in_live_window"]})
+    arena_date_map = {"Tüm Açık Dönem (Geçmiş + 7 Gün)": None}
     for d in available_arena_dates:
         lbl = f"📍 Bugün ({d.strftime('%d.%m.%Y')})" if d == today_date else d.strftime("%d.%m.%Y")
         arena_date_map[lbl] = d
@@ -2381,344 +2284,138 @@ if mode == "Model Kıyaslama Arenası":
     date_options = list(arena_date_map.keys())
     default_arena_idx = next((i for i, k in enumerate(date_options) if arena_date_map[k] == today_date), 0)
 
-    col_filter_title, col_filter_select = st.columns([1.5, 2.5])
-    with col_filter_title:
-        st.markdown("##### 📊 Model Karşılaştırma Karnesi")
-    with col_filter_select:
+    col_ft, col_fs = st.columns([1.6, 2.4])
+    with col_ft:
+        st.markdown("##### 📊 Seçili Dönem Karşılaştırma Karnesi")
+    with col_fs:
         selected_date_filter = st.selectbox("Günü Filtreleyin:", options=date_options, index=default_arena_idx, label_visibility="collapsed")
 
     chosen_d_obj = arena_date_map[selected_date_filter]
-    if chosen_d_obj is None:
-        df_arena = df_raw.copy().reset_index(drop=True)
-    else:
-        df_arena = df_raw[df_raw["time"].dt.date == chosen_d_obj].copy().reset_index(drop=True)
+    filtered_rows = [
+        r for r in unified_rows
+        if r["in_live_window"] and (chosen_d_obj is None or r["date"] == chosen_d_obj)
+    ]
 
-    table_records = []
-    win_counts = {"MetaCast": 0, "ECMWF": 0, "GFS": 0, "ICON": 0}
-    gunler = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
-
-    s_ec_g = get_clean_series(df_arena, "wind_gusts_10m_ecmwf_ifs", 10.0)
-    s_gfs_g = get_clean_series(df_arena, "wind_gusts_10m_gfs_seamless", 10.0, fallback_series=s_ec_g)
-    s_icon_g = get_clean_series(df_arena, "wind_gusts_10m_icon_seamless", 10.0, fallback_series=s_ec_g)
-    s_wdir = get_clean_series(df_arena, "wind_direction_10m_ecmwf_ifs", 0.0)
-
-    s_ec_t = get_clean_series(df_arena, "temperature_2m_ecmwf_ifs", 15.0)
-    s_gfs_t = get_clean_series(df_arena, "temperature_2m_gfs_seamless", 15.0, fallback_series=s_ec_t)
-    s_icon_t = get_clean_series(df_arena, "temperature_2m_icon_seamless", 15.0, fallback_series=s_ec_t)
-
-    s_ec_pr = get_clean_series(df_arena, "precipitation_ecmwf_ifs", 0.0)
-    s_gfs_pr = get_clean_series(df_arena, "precipitation_gfs_seamless", 0.0, fallback_series=s_ec_pr)
-    s_icon_pr = get_clean_series(df_arena, "precipitation_icon_seamless", 0.0, fallback_series=s_ec_pr)
-
-    s_ec_p = get_clean_series(df_arena, "surface_pressure_ecmwf_ifs", 1013.25)
-    s_gfs_p = get_clean_series(df_arena, "surface_pressure_gfs_seamless", 1013.25, fallback_series=s_ec_p)
-    s_icon_p = get_clean_series(df_arena, "surface_pressure_icon_seamless", 1013.25, fallback_series=s_ec_p)
-
-    s_c_cover = get_clean_series(df_arena, "cloud_cover_ecmwf_ifs", 20.0, fallback_series=get_clean_series(df_arena, "cloud_cover", 20.0))
-    s_dew_p = get_clean_series(df_arena, "dew_point_2m_ecmwf_ifs", 10.0, fallback_series=(s_ec_t - 4.0))
-
-    past_logs_dict = {}
-    try:
-        conn_arena = sqlite3.connect("data/metacast_logs.db")
-        logs_df = pd.read_sql_query(
-            "SELECT timestamp, obs_gust, obs_temp, active_hazards FROM validation_logs ORDER BY id DESC LIMIT 300",
-            conn_arena,
-        )
-        conn_arena.close()
-    except Exception:
-        logs_df = get_all_logs()
-
-    if not logs_df.empty and "timestamp" in logs_df.columns:
-        for _, log_r in logs_df.iloc[::-1].iterrows():
-            ts_str = str(log_r["timestamp"])[:13]
-            haz_txt = str(log_r.get("active_hazards") or "")
-            past_logs_dict[ts_str] = {
-                "gust": float(log_r["obs_gust"]) if pd.notna(log_r.get("obs_gust")) else None,
-                "temp": float(log_r["obs_temp"]) if pd.notna(log_r.get("obs_temp")) else None,
-                "precip": 0.0 if haz_txt == "METAR'da belirtilen tehlike kodu yok" else None,
-            }
-    ltat_24h_hist = fetch_ltat_24h_metar_history()
-    verified_rounds = 0
-    tot_obs_pr, tot_mc_pr, tot_ec_pr, tot_gfs_pr, tot_icon_pr = 0.0, 0.0, 0.0, 0.0, 0.0
-
-    for h_i in range(len(df_arena)):
-        dt_val = df_arena["time"].iloc[h_i]
-        gun_adi = gunler[dt_val.weekday()]
-        row_time_display = f"{dt_val.strftime('%d.%m')} {gun_adi} • {dt_val.strftime('%H:00')}"
-
-        e_g, g_g, i_g = float(s_ec_g.iloc[h_i]), float(s_gfs_g.iloc[h_i]), float(s_icon_g.iloc[h_i])
-        w_dir = float(s_wdir.iloc[h_i])
-        e_t, g_t, i_t = float(s_ec_t.iloc[h_i]), float(s_gfs_t.iloc[h_i]), float(s_icon_t.iloc[h_i])
-        e_pr, g_pr, i_pr = float(s_ec_pr.iloc[h_i]), float(s_gfs_pr.iloc[h_i]), float(s_icon_pr.iloc[h_i])
-        e_p, g_p, i_p = float(s_ec_p.iloc[h_i]), float(s_gfs_p.iloc[h_i]), float(s_icon_p.iloc[h_i])
-        c_cov, d_pt = float(s_c_cover.iloc[h_i]), float(s_dew_p.iloc[h_i])
-
-        g_sorted = sorted([e_g, g_g, i_g])
-        med_g, spread_g = g_sorted[1], g_sorted[2] - g_sorted[0]
-        base_gust_val = (med_g * 0.75) + ((g_sorted[0] + g_sorted[2]) * 0.125) if spread_g > 10.0 else (e_g * 0.40 + i_g * 0.35 + g_g * 0.25)
-        blk = float(calculate_gaussian_blockage(w_dir))
-        drag_k = 1.0 - (drag_coeff * blk) if (blk >= 0.50 and base_gust_val >= 25.0) else 1.0
-        mc_g = round(base_gust_val * drag_k, 1)
-
-        t_sorted = sorted([e_t, g_t, i_t])
-        base_t_val = (t_sorted[1] * 0.70) + ((t_sorted[0] + t_sorted[2]) * 0.15) if (t_sorted[2] - t_sorted[0]) > 3.0 else (e_t * 0.45 + i_t * 0.35 + g_t * 0.20)
-        is_night_h = (dt_val.hour >= 20) or (dt_val.hour <= 7)
-        rad_cooling = (1.6 if is_merkez_arena else 1.1) * (1.0 - c_cov / 100.0) * np.exp(-0.05 * mc_g) if (is_night_h and c_cov <= 35.0 and mc_g <= 15.0) else 0.0
-        mc_t = round(base_t_val - rad_cooling, 1)
-
-        p_sorted = sorted([e_pr, g_pr, i_pr])
-        rain_models_count = sum(1 for p_val in p_sorted if p_val >= 0.1)
-        synoptic_weight = p_sorted[1] if rain_models_count <= 1 else (e_pr * 0.50) + (i_pr * 0.30) + (g_pr * 0.20)
-        dp_dep = max(0.0, mc_t - d_pt)
-        evap_factor = float(np.exp(-0.15 * dp_dep)) if synoptic_weight > 0 else 1.0
-        rain_orography = (1.0 - 0.35 * blk) if blk >= 0.50 else 1.0
-        mc_pr = round(float(synoptic_weight * evap_factor * rain_orography), 1)
-
-        p_sorted_pres = sorted([e_p, g_p, i_p])
-        mc_p = round(p_sorted_pres[1], 1) if (p_sorted_pres[2] - p_sorted_pres[0]) > 2.5 else round((e_p * 0.45 + i_p * 0.35 + g_p * 0.20), 1)
-
-        dt_hour_str = dt_val.strftime("%Y-%m-%d %H")
-        now_hour_str = now_real_dt.strftime("%Y-%m-%d %H")
-
-        h_key_24 = f"{dt_hour_str}:00"
-        if dt_hour_str == now_hour_str and metar["status"] != "offline":
-            act_g = obs_g_ref
-            act_t = obs_t_ref
-            act_pr = obs_precip_now
-            act_p = obs_pres_station
-        elif h_key_24 in ltat_24h_hist:
-            h_obs = ltat_24h_hist[h_key_24]
-            raw_g, raw_t = h_obs["gust"], h_obs["temp"]
-            if is_merkez_arena and (raw_g is not None or raw_t is not None):
-                tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_t, raw_g, 0.0, w_dir, c_cov, dt_val.hour)
-                act_g, act_t = tr_g, tr_t
-            else:
-                act_g, act_t = raw_g, raw_t
-            act_pr = h_obs["precip"]
-            act_p = qnh_to_station_hpa(h_obs["pres"], 950.0 if is_merkez_arena else 862.0)
-        elif dt_hour_str in past_logs_dict:
-            raw_log_g = past_logs_dict[dt_hour_str]["gust"]
-            raw_log_t = past_logs_dict[dt_hour_str]["temp"]
-            if is_merkez_arena and (raw_log_g is not None or raw_log_t is not None):
-                tr_t, tr_g, _ = transfer_erhac_to_merkez(raw_log_t, raw_log_g, 0.0, w_dir, c_cov, dt_val.hour)
-                act_g, act_t = tr_g, tr_t
-            else:
-                act_g, act_t = raw_log_g, raw_log_t
-            act_pr = past_logs_dict[dt_hour_str].get("precip")
-            act_p = None
-        else:
-            act_g, act_t, act_pr, act_p = None, None, None, None
-        if "Rüzg" in selected_param:
-            is_past = act_g is not None
-        elif "Sıcak" in selected_param:
-            is_past = act_t is not None
-        elif "Yağış" in selected_param:
-            is_past = act_pr is not None
-        elif "Basınç" in selected_param:
-            is_past = act_p is not None
-        else:
-            is_past = any(v is not None for v in (act_g, act_t, act_pr, act_p))
-
-        if is_past:
-            verified_rounds += 1
-            if act_pr is not None:
-                tot_obs_pr += act_pr
-                tot_mc_pr += mc_pr
-                tot_ec_pr += e_pr
-                tot_gfs_pr += g_pr
-                tot_icon_pr += i_pr
-
-            if "Rüzg" in selected_param:
-                c_unit = "km/s"
-                c_ref, c_mc, c_ec, c_gfs, c_icon = act_g, mc_g, e_g, g_g, i_g
-                diffs_row = {"MetaCast": round(abs(c_mc - c_ref), 1), "ECMWF": round(abs(c_ec - c_ref), 1), "GFS": round(abs(c_gfs - c_ref), 1), "ICON": round(abs(c_icon - c_ref), 1)}
-                ref_disp = f"{c_ref:.1f} {c_unit}"
-                mc_disp, ec_disp, gfs_disp, icon_disp = f"{c_mc:.1f} {c_unit}", f"{c_ec:.1f} {c_unit}", f"{c_gfs:.1f} {c_unit}", f"{c_icon:.1f} {c_unit}"
-                dev_disp = f"±{diffs_row['MetaCast']:.1f} {c_unit}"
-                tie_tol = 0.05
-            elif "Sıcak" in selected_param:
-                c_unit = "°C"
-                c_ref, c_mc, c_ec, c_gfs, c_icon = act_t, mc_t, e_t, g_t, i_t
-                diffs_row = {"MetaCast": round(abs(c_mc - c_ref), 1), "ECMWF": round(abs(c_ec - c_ref), 1), "GFS": round(abs(c_gfs - c_ref), 1), "ICON": round(abs(c_icon - c_ref), 1)}
-                ref_disp = f"{c_ref:.1f} {c_unit}"
-                mc_disp, ec_disp, gfs_disp, icon_disp = f"{c_mc:.1f} {c_unit}", f"{c_ec:.1f} {c_unit}", f"{c_gfs:.1f} {c_unit}", f"{c_icon:.1f} {c_unit}"
-                dev_disp = f"±{diffs_row['MetaCast']:.1f} {c_unit}"
-                tie_tol = 0.05
-            elif "Yağış" in selected_param:
-                c_unit = "mm"
-                c_ref, c_mc, c_ec, c_gfs, c_icon = act_pr, mc_pr, e_pr, g_pr, i_pr
-                diffs_row = {"MetaCast": round(abs(c_mc - c_ref), 1), "ECMWF": round(abs(c_ec - c_ref), 1), "GFS": round(abs(c_gfs - c_ref), 1), "ICON": round(abs(c_icon - c_ref), 1)}
-                ref_disp = f"{c_ref:.1f} {c_unit}"
-                mc_disp, ec_disp, gfs_disp, icon_disp = f"{c_mc:.1f} {c_unit}", f"{c_ec:.1f} {c_unit}", f"{c_gfs:.1f} {c_unit}", f"{c_icon:.1f} {c_unit}"
-                dev_disp = f"±{diffs_row['MetaCast']:.1f} {c_unit}"
-                tie_tol = 0.05
-            elif "Basınç" in selected_param:
-                c_unit = "hPa"
-                c_ref, c_mc, c_ec, c_gfs, c_icon = act_p, mc_p, e_p, g_p, i_p
-                diffs_row = {"MetaCast": round(abs(c_mc - c_ref), 1), "ECMWF": round(abs(c_ec - c_ref), 1), "GFS": round(abs(c_gfs - c_ref), 1), "ICON": round(abs(c_icon - c_ref), 1)}
-                ref_disp = f"{c_ref:.1f} {c_unit}"
-                mc_disp, ec_disp, gfs_disp, icon_disp = f"{c_mc:.1f} {c_unit}", f"{c_ec:.1f} {c_unit}", f"{c_gfs:.1f} {c_unit}", f"{c_icon:.1f} {c_unit}"
-                dev_disp = f"±{diffs_row['MetaCast']:.1f} {c_unit}"
-                tie_tol = 0.05
-            else:
-                norm_parts = {"MetaCast": [], "ECMWF": [], "GFS": [], "ICON": []}
-                obs_parts = []
-                if act_t is not None:
-                    obs_parts.append(f"{act_t:.1f}°C")
-                    vt = [v for v in (_clean_mval(e_t), _clean_mval(g_t), _clean_mval(i_t)) if v is not None]
-                    mct_row = float(np.median(vt)) if vt else _clean_mval(mc_t)
-                    for m, pv in (("MetaCast", mct_row), ("ECMWF", _clean_mval(e_t)), ("GFS", _clean_mval(g_t)), ("ICON", _clean_mval(i_t))):
-                        if pv is not None:
-                            norm_parts[m].append(abs(pv - act_t) / 2.0)
-                if act_g is not None:
-                    obs_parts.append(f"{act_g:.0f} km/s")
-                    vg = [v for v in (_clean_mval(e_g), _clean_mval(g_g), _clean_mval(i_g)) if v is not None]
-                    mcg_row = (float(np.median(vg)) * (0.88 if is_merkez_arena else 1.0)) if vg else _clean_mval(mc_g)
-                    for m, pv in (("MetaCast", mcg_row), ("ECMWF", _clean_mval(e_g)), ("GFS", _clean_mval(g_g)), ("ICON", _clean_mval(i_g))):
-                        if pv is not None:
-                            norm_parts[m].append(abs(pv - act_g) / 10.0)
-                if act_pr is not None:
-                    obs_parts.append(f"{act_pr:.1f} mm")
-                    vpr = [v for v in (_clean_mval(e_pr), _clean_mval(g_pr), _clean_mval(i_pr)) if v is not None]
-                    mcpr_row = (float(np.median(vpr)) * (0.78 if is_merkez_arena else 1.0)) if vpr else _clean_mval(mc_pr)
-                    for m, pv in (("MetaCast", mcpr_row), ("ECMWF", _clean_mval(e_pr)), ("GFS", _clean_mval(g_pr)), ("ICON", _clean_mval(i_pr))):
-                        if pv is not None:
-                            norm_parts[m].append(abs(pv - act_pr) / 1.5)
-                if act_p is not None:
-                    obs_parts.append(f"{act_p:.0f} hPa")
-                    vp = [v for v in (_clean_mval(e_p), _clean_mval(g_p), _clean_mval(i_p)) if v is not None]
-                    mcp_row = float(np.median(vp)) if vp else _clean_mval(mc_p)
-                    for m, pv in (("MetaCast", mcp_row), ("ECMWF", _clean_mval(e_p)), ("GFS", _clean_mval(g_p)), ("ICON", _clean_mval(i_p))):
-                        if pv is not None:
-                            norm_parts[m].append(abs(pv - act_p) / 3.0)
-
-                diffs_row = {m: round(float(np.mean(v)), 3) for m, v in norm_parts.items() if v}
-                ref_disp = " | ".join(obs_parts)
-                mc_disp = f"{diffs_row['MetaCast']:.2f} σ" if "MetaCast" in diffs_row else "Veri yok"
-                ec_disp = f"{diffs_row['ECMWF']:.2f} σ" if "ECMWF" in diffs_row else "Veri yok"
-                gfs_disp = f"{diffs_row['GFS']:.2f} σ" if "GFS" in diffs_row else "Veri yok"
-                icon_disp = f"{diffs_row['ICON']:.2f} σ" if "ICON" in diffs_row else "Veri yok"
-                dev_disp = mc_disp
-                tie_tol = 0.02
-            if "Yağış" in selected_param and act_pr == 0.0 and max(mc_pr, e_pr, g_pr, i_pr) <= 0.05:
-                row_winner_txt = "🤝 Konsensüs (Kuru)"
-                for m in win_counts:
-                    win_counts[m] += 0.25
-            else:
-                min_err_val = min(diffs_row.values())
-                tied_models = [m for m, err in diffs_row.items() if abs(err - min_err_val) <= tie_tol]
-                share_point = 1.0 / len(tied_models)
-                if len(tied_models) > 1:
-                    row_winner_txt = f"🤝 {' & '.join(tied_models)}"
-                    for m in tied_models:
-                        win_counts[m] += share_point
-                else:
-                    best_model_row = tied_models[0]
-                    win_counts[best_model_row] += 1.0
-                    row_winner_txt = f"🏆 {best_model_row}"
-
-            table_records.append({
-                "Tarih & Saat": row_time_display,
-                f"{ref_label}": ref_disp,
-                "MetaCast": mc_disp,
-                "ECMWF": ec_disp,
-                "GFS": gfs_disp,
-                "ICON": icon_disp,
-                "Kazanan": row_winner_txt,
-                "MetaCast Sapması": dev_disp,
-            })
-        else:
-            is_future_hour = dt_val > now_real_dt
-            ref_missing_txt = "⏳ Ölçüm Bekleniyor" if is_future_hour else "⚪ Gözlem Kaydı Yok"
-            winner_missing_txt = "⏳ Henüz Ölçülmedi" if is_future_hour else "— Ölçüm Eksik"
-            unit_future = "km/s" if "Rüzg" in selected_param else ("°C" if "Sıcak" in selected_param else ("mm" if "Yağış" in selected_param else "hPa"))
-            table_records.append({
-                "Tarih & Saat": row_time_display,
-                f"{ref_label}": ref_missing_txt,
-                "MetaCast": "--" if "Bileşik" in selected_param else (f"{mc_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{mc_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{mc_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{mc_p:.1f} {unit_future}"))),
-                "ECMWF": "--" if "Bileşik" in selected_param else (f"{e_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{e_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{e_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{e_p:.1f} {unit_future}"))),
-                "GFS": "--" if "Bileşik" in selected_param else (f"{g_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{g_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{g_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{g_p:.1f} {unit_future}"))),
-                "ICON": "--" if "Bileşik" in selected_param else (f"{i_g:.1f} {unit_future}" if "Rüzg" in selected_param else (f"{i_t:.1f} {unit_future}" if "Sıcak" in selected_param else (f"{i_pr:.1f} {unit_future}" if "Yağış" in selected_param else f"{i_p:.1f} {unit_future}"))),
-                "Kazanan": winner_missing_txt,
-                "MetaCast Sapması": "--",
-            })
-
-    if "Yağış" in selected_param and verified_rounds > 0:
-        precip_errors = {
-            "MetaCast (Hibrit)": abs(tot_mc_pr - tot_obs_pr),
-            "ECMWF (Avrupa)": abs(tot_ec_pr - tot_obs_pr),
-            "GFS (ABD)": abs(tot_gfs_pr - tot_obs_pr),
-            "ICON (Almanya)": abs(tot_icon_pr - tot_obs_pr),
-        }
-        best_precip_model = min(precip_errors, key=precip_errors.get)
-
-        st.markdown(
-            f"""
-            <div class="benchmark-box" style="border-left: 4px solid #29b6f6;">
-                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;">
-                    <div>
-                        <strong style="color: #29b6f6; font-size: 1.05rem;">🌧️ Toplam Birikim Şampiyonu: {best_precip_model}</strong>
-                        <div style="font-size: 0.88rem; color: #cfd8dc; margin-top: 4px;">
-                            Referans istasyon bu periyotta toplam <strong>{tot_obs_pr:.1f} mm</strong> yağış kaydetti.
-                        </div>
-                    </div>
-                    <div style="font-size: 0.85rem; color: #eceff1; text-align: right;">
-                        MetaCast: <strong>{tot_mc_pr:.1f} mm</strong> (±{precip_errors['MetaCast (Hibrit)']:.1f}) | 
-                        ECMWF: <strong>{tot_ec_pr:.1f} mm</strong> (±{precip_errors['ECMWF (Avrupa)']:.1f})<br>
-                        GFS: <strong>{tot_gfs_pr:.1f} mm</strong> (±{precip_errors['GFS (ABD)']:.1f}) | 
-                        ICON: <strong>{tot_icon_pr:.1f} mm</strong> (±{precip_errors['ICON (Almanya)']:.1f})
-                    </div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
+    sub_n, sub_wins, sub_errs, _ = _score_arena_subset(filtered_rows, selected_param)
     c1, c2, c3, c4 = st.columns(4)
-    if verified_rounds > 0:
-        c1.metric("MetaCast Başarısı", f"%{win_counts['MetaCast']/verified_rounds*100:.1f}")
-        c1.caption(f"{verified_rounds} saatte {win_counts['MetaCast']:.1f} puan")
-        c2.metric("ECMWF", f"%{win_counts['ECMWF']/verified_rounds*100:.1f}")
-        c3.metric("GFS", f"%{win_counts['GFS']/verified_rounds*100:.1f}")
-        c4.metric("ICON", f"%{win_counts['ICON']/verified_rounds*100:.1f}")
-    elif chosen_d_obj is not None and chosen_d_obj <= today_date:
-        c1.metric("MetaCast", "Gözlem Eksik")
-        c1.caption("Bu tarih için yer ölçümü bulunamadı")
-        c2.metric("ECMWF", "--")
-        c3.metric("GFS", "--")
-        c4.metric("ICON", "--")
+    if sub_n > 0:
+        for col_s, m_name in zip((c1, c2, c3, c4), ("MetaCast", "ECMWF", "GFS", "ICON")):
+            col_s.metric(
+                f"{m_name} ({selected_date_filter.split(' ')[0]})",
+                f"%{sub_wins[m_name] / sub_n * 100:.1f}",
+                f"MAE: {sub_errs[m_name] / sub_n:.2f} {unit_lbl} ({sub_n} sa.)",
+                delta_color="inverse",
+            )
     else:
-        c1.metric("MetaCast", "Gelecek Tarih")
-        c1.caption("Yer ölçümü bekleniyor")
-        c2.metric("ECMWF", "--")
-        c3.metric("GFS", "--")
-        c4.metric("ICON", "--")
+        c1.info("Seçilen gün için henüz gerçekleşmiş istasyon ölçümü yok; aşağıda ileri saat model tahminleri listelenmektedir.")
+
+    gunler = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
+    table_records = []
+    for r in filtered_rows:
+        dt_v = r["dt"]
+        t_disp = f"{dt_v.strftime('%d.%m')} {gunler[dt_v.weekday()]} • {dt_v.strftime('%H:00')}"
+        is_fut = dt_v > now_real_dt
+
+        if "Sıcak" in selected_param:
+            o_val = r["obs_t"]
+            vals = {"MetaCast": r["mc_t"], "ECMWF": r["ec_t"], "GFS": r["gf_t"], "ICON": r["ic_t"]}
+        elif "Rüzg" in selected_param:
+            o_val = r["obs_w"]
+            vals = {"MetaCast": r["mc_w"], "ECMWF": r["ec_w"], "GFS": r["gf_w"], "ICON": r["ic_w"]}
+        else:
+            o_val = r["obs_t"] if r["obs_t"] is not None else r["obs_w"]
+            vals = {"MetaCast": r["mc_t"], "ECMWF": r["ec_t"], "GFS": r["gf_t"], "ICON": r["ic_t"]}
+
+        if (not is_fut) and o_val is not None and "Bileşik" not in selected_param:
+            errs = {m: abs(float(v) - float(o_val)) for m, v in vals.items()}
+            best_e = min(errs.values())
+            winners = [m for m, e in errs.items() if abs(e - best_e) <= 0.08]
+            win_txt = f"🤝 {' & '.join(winners)}" if len(winners) > 1 else f"🏆 {winners[0]}"
+            ref_txt = f"{float(o_val):.1f} {unit_lbl}"
+            dev_txt = f"{float(vals['MetaCast']) - float(o_val):+.1f} {unit_lbl}"
+        elif (not is_fut) and (r["obs_t"] is not None or r["obs_w"] is not None) and "Bileşik" in selected_param:
+            n_sub, w_sub, e_sub, _ = _score_arena_subset([r], selected_param)
+            if n_sub > 0:
+                best_m = [m for m, wv in w_sub.items() if wv > 0]
+                win_txt = f"🤝 {' & '.join(best_m)}" if len(best_m) > 1 else f"🏆 {best_m[0]}"
+                obs_bits = []
+                if r["obs_t"] is not None:
+                    obs_bits.append(f"{r['obs_t']:.1f}°C")
+                if r["obs_w"] is not None:
+                    obs_bits.append(f"{r['obs_w']:.1f} km/s")
+                ref_txt = " | ".join(obs_bits)
+                table_records.append({
+                    "Tarih & Saat": t_disp,
+                    ref_label: ref_txt,
+                    "MetaCast": f"{e_sub['MetaCast']:.2f} σ",
+                    "ECMWF": f"{e_sub['ECMWF']:.2f} σ",
+                    "GFS": f"{e_sub['GFS']:.2f} σ",
+                    "ICON": f"{e_sub['ICON']:.2f} σ",
+                    "Kazanan": win_txt,
+                    "MetaCast Farkı": f"{e_sub['MetaCast']:.2f} σ",
+                })
+                continue
+            ref_txt = "⚪ Gözlem Eksik"
+            win_txt = "— Ölçüm Eksik"
+            dev_txt = "--"
+        else:
+            ref_txt = "⏳ Ölçüm Bekleniyor" if is_fut else "⚪ Gözlem Kaydı Yok"
+            win_txt = "⏳ Henüz Ölçülmedi" if is_fut else "— Ölçüm Eksik"
+            dev_txt = "--"
+
+        u_f = "°C" if "Bileşik" in selected_param else unit_lbl
+        table_records.append({
+            "Tarih & Saat": t_disp,
+            ref_label: ref_txt,
+            "MetaCast": f"{float(vals['MetaCast']):.1f} {u_f}",
+            "ECMWF": f"{float(vals['ECMWF']):.1f} {u_f}",
+            "GFS": f"{float(vals['GFS']):.1f} {u_f}",
+            "ICON": f"{float(vals['ICON']):.1f} {u_f}",
+            "Kazanan": win_txt,
+            "MetaCast Farkı": dev_txt,
+        })
 
     st.markdown("##### ⏱️ Saatlik Detaylı Kıyaslama Tablosu")
-    st.dataframe(pd.DataFrame(table_records), use_container_width=True, height=300)
+    st.dataframe(pd.DataFrame(table_records), use_container_width=True, height=340)
     st.stop()
 
 # ==============================================================================
-# 📈 AKADEMİK DOĞRULAMA (BENCHMARK) RAPORU
+# 📈 AKADEMİK DOĞRULAMA (BENCHMARK) RAPORU — 16 İSTASYON + MOS + FAZ & NOWCAST KARNESİ
 # ==============================================================================
 if mode == "Akademik Doğrulama Modu":
-    st.subheader("📈 MetaCast Sisteminin Sınav Karnesi (1 Yıllık Başarı Raporu)")
+    st.subheader("📈 MetaCast Bilimsel Doğrulama & ML Model Karnesi")
+
+    acad_keys = all_active_location_keys()
+    picked_acad_key = st.selectbox(
+        "📍 Karnesi İncelenecek İstasyon Modeli (16 Bağımsız Eğitilmiş Model):",
+        options=acad_keys,
+        index=0,
+        format_func=lambda k: f"{ACTIVE_LOCATIONS[k].display_name} — Veri Kaynağı: {ACTIVE_LOCATIONS[k].ground_truth_source.upper()}",
+    )
+    acad_payload, acad_loc, _ = load_hazard_model_payload(picked_acad_key)
+    acad_weights = np.asarray(acad_payload.get("weights", weights), dtype=float)
+    acad_thr_pct = float(acad_payload.get("optimal_threshold", 0.35)) * 100.0
+    acad_live_cnt = int(acad_payload.get("live_station_records", 0))
+    acad_tot_cnt = int(acad_payload.get("total_logs_trained", 0))
+    has_gbdt_flag = "Evet (LogReg + GBDT Hibrit)" if acad_payload.get("gbdt_classifier") else "L2 Lojistik Regresyon"
+
     st.markdown(
-        """
+        f"""
     <div class="benchmark-box">
-        <h5 style="margin: 0 0 6px 0; color: #90caf9;">🗓️ Yapay Zekâ Nasıl Test Edildi?</h5>
-        <div style="font-size: 0.90rem; line-height: 1.5; color: #eceff1;">
-- <strong>Ders Çalıştığı Dönem (Eğitim):</strong> Yapay zekâya <code>01.01.2023 – 31.12.2023</code> (8.760 Saat) tüm hava durumu koşulları öğretildi.<br>
-- <strong>Sınava Girdiği Dönem (Kör Test):</strong> Hiç görmediği <code>01.01.2024 – 31.12.2024</code> (8.784 Saat Kör Test) verileri üzerinden geçmişe dönük tahmin yapması istendi ve Erhaç yer istasyonunun ölçümleriyle karşılaştırıldı.
+        <h5 style="margin: 0 0 6px 0; color: #90caf9;">🗓️ {acad_loc.display_name} Modeli Nasıl Eğitildi ve Test Edildi?</h5>
+        <div style="font-size: 0.88rem; line-height: 1.55; color: #eceff1;">
+- <strong>Eğitim Kümesi:</strong> <code>2020–2023 + 2025–2026</code> yerel arşiv + bu istasyona ait <strong>{acad_live_cnt} gerçek saha gözlemi</strong> (toplam <strong>{acad_tot_cnt:,}</strong> saat).<br>
+- <strong>Sızıntısız Kör Test:</strong> Eğitimde hiç görülmeyen <code>01.01.2024 – 31.12.2024</code> (8.784 saat, yıl sınırlarında ±3s tamponlu) tam yıl performansı.<br>
+- <strong>Aktif Mimari:</strong> <code>{len(acad_weights)} Fiziksel Öznitelik • {has_gbdt_flag} • Karar Eşiği: %{acad_thr_pct:.1f}</code>
         </div>
     </div>
     """,
         unsafe_allow_html=True,
     )
 
-    vm = payload.get("validation_metrics", {})
+    vm = acad_payload.get("validation_metrics", {})
     if not vm or "tp" not in vm:
-        st.warning("Doğrulama metrikleri henüz hesaplanmamış. `python src/train.py` çalıştırıldığında 2024 kör test sonuçları burada görüntülenecektir.")
+        st.warning("Doğrulama metrikleri henüz hesaplanmamış.")
         st.stop()
 
     z = [
@@ -2733,246 +2430,198 @@ if mode == "Akademik Doğrulama Modu":
     csi_val = tp_val / (tp_val + fp_val + fn_val) if (tp_val + fp_val + fn_val) > 0 else 0.0
 
     b1, b2, b3, b4 = st.columns(4)
-    b1.metric("Tahmin Yanılma Payı", f"{brier_val:.3f}", delta="Kör Test (2024)", help="Brier Skoru (0'a yakın olması kusursuzluğu gösterir).")
-    b2.metric("Tehlikeyi Yakalama Oranı", f"%{pod_pct:.1f}", help="POD = TP / (TP + FN)")
-    b3.metric("Boşuna Panikletme Oranı", f"%{far_pct:.1f}", delta="Düşük yanlış alarm", help="FAR = FP / (TP + FP)")
-    b4.metric("Genel İsabet Skoru", f"{csi_val:.3f}", help="CSI = TP / (TP + FP + FN)")
+    b1.metric("Brier Olasılık Hatası", f"{brier_val:.4f}", delta="2024 Kör Test (0=Mükemmel)")
+    b2.metric("Tehlikeyi Yakalama (POD)", f"%{pod_pct:.1f}", help="POD = TP / (TP + FN)")
+    b3.metric("Yanlış Alarm Oranı (FAR)", f"%{far_pct:.1f}", delta="Düşük yanlış alarm", help="FAR = FP / (TP + FP)")
+    b4.metric("Kritik Başarı İndeksi (CSI)", f"{csi_val:.3f}", help="CSI = TP / (TP + FP + FN)")
+
+    # Sayısal MOS ve Mekânsal-Topoğrafik ML Durum Kartı
+    num_p_path = os.path.join("models", f"numerical_{acad_loc.key}.json")
+    topo_p_path = os.path.join("models", "spatial_topo.json")
+    if os.path.exists(num_p_path) or os.path.exists(topo_p_path):
+        st.markdown("##### 🧮 Sayısal MOS Regresyon & Mekânsal-Topoğrafik ML Durumu")
+        nm_c1, nm_c2 = st.columns(2)
+        with nm_c1:
+            if os.path.exists(num_p_path):
+                with open(num_p_path, "r", encoding="utf-8") as fnm:
+                    nm_data = json.load(fnm)
+                tm_info = nm_data.get("metrics", {}).get("temp", {})
+                t_act = nm_data.get("temp_model", {}).get("active", False)
+                st.info(
+                    f"**{acad_loc.display_name} Sayısal Sıcaklık MOS:** "
+                    f"{'🟢 Aktif (' + str(tm_info.get('selected_arch', 'ridge')).upper() + ')' if t_act else '🟡 Veri Biriktiriyor'} • "
+                    f"Gözlem: **{nm_data.get('sample_counts', {}).get('temp_hours', 0)} saat** • "
+                    f"Kör Test MAE: **ML {tm_info.get('ml_val_mae', '-')}°C** vs **ECMWF {tm_info.get('ecmwf_val_mae', '-')}°C**"
+                )
+            else:
+                st.caption("Sayısal MOS dosyası bir sonraki GitHub Actions eğitiminde oluşturulacak.")
+        with nm_c2:
+            if os.path.exists(topo_p_path):
+                with open(topo_p_path, "r", encoding="utf-8") as ftp:
+                    tp_data = json.load(ftp)
+                if tp_data.get("active"):
+                    tc = tp_data.get("temp_coefs", {})
+                    st.info(
+                        f"**GPS Mekânsal-Topoğrafik ML:** 🟢 Aktif (**{tp_data.get('pair_samples', 0)}** eşzamanlı istasyon çifti) • "
+                        f"Rakım Gradyanı: **{tc.get('d_elev_100m', 0):+.2f}°C/100m** • "
+                        f"Vadi Gece Enverziyonu: **{tc.get('d_tpi_10m_x_clear_night', 0):+.2f}°C/10m TPI**"
+                    )
+                else:
+                    st.info(f"**GPS Mekânsal-Topoğrafik ML:** 🟡 Eşzamanlı istasyon çifti birikiyor ({tp_data.get('pair_samples', 0)}/60).")
+            else:
+                st.caption("Mekânsal-topoğrafik model bir sonraki eğitimde üretilecek.")
 
     col_cm, col_chart = st.columns(2)
     with col_cm:
-        st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>📊 1 Yıllık Tahmin-Gerçekleşme Tablosu</div>", unsafe_allow_html=True)
+        st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>📊 2024 Kör Test Karışıklık Matrisi</div>", unsafe_allow_html=True)
         fig_cm = px.imshow(z, text_auto=True, aspect="auto", x=["Model: Normal Dedi", "Model: Afet Dedi"], y=["Gerçekte: Normaldi", "Gerçekte: Afet Oldu"], color_continuous_scale="Blues")
-        fig_cm.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#eceff1"))
+        fig_cm.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10), paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#eceff1"))
         st.plotly_chart(fig_cm, use_container_width=True)
 
     with col_chart:
-        st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>⚖️ Eğitilmiş Model Katsayıları (metacast_weights.json)</div>", unsafe_allow_html=True)
-        feat_names = ["Taban Rüzgâr", "Basınç ΔP", "Beydağları Blokaj", "Hamle Oranı", "Kar Fazı", "Konvektif Dolu", "Zirai Don", "Çiy Açığı"][:len(weights)]
-        w_vals = [round(float(x), 3) for x in weights]
+        st.markdown(f"<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>⚖️ Öğrenilmiş Özellik Katsayıları (weights_{acad_loc.key}.json)</div>", unsafe_allow_html=True)
+        feat_names = [m["title"] for m in HAZARD_FEATURE_METADATA[: len(acad_weights)]]
+        w_vals = [round(float(x), 3) for x in acad_weights]
         bar_cols = ["#ff5252" if v >= 0 else "#00e676" for v in w_vals]
         fig_perf = go.Figure([go.Bar(x=feat_names, y=w_vals, marker_color=bar_cols, text=w_vals, textposition="auto")])
-        fig_perf.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)")
+        fig_perf.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=40), template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)")
         st.plotly_chart(fig_perf, use_container_width=True)
 
-    st.markdown("---")
-    st.markdown("### 🎯 MetaCast Bağımsız Gerçeklik Karnesi (Tüm Kayıtlar)")
-    st.caption("Diğer sayısal modellerden (ECMWF/GFS/ICON) bağımsız olarak, veritabanındaki tüm gerçek gözlemlerle MetaCast'in kendi tahminlerinin birebir karşılaştırmasıdır.")
-
+    st.markdown("### 🎯 Canlı Saha Öz-Doğrulama Arşivleri")
     try:
         conn_mc = sqlite3.connect("data/metacast_logs.db")
-        mc_cols = [c[1] for c in conn_mc.execute("PRAGMA table_info(validation_logs)").fetchall()]
-        df_mc_all = pd.read_sql_query("SELECT * FROM validation_logs ORDER BY id ASC", conn_mc)
+        tables_acad = {r[0] for r in conn_mc.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        mc_cols = [c[1] for c in conn_mc.execute("PRAGMA table_info(validation_logs)").fetchall()] if "validation_logs" in tables_acad else []
+        df_mc_all = pd.read_sql_query("SELECT * FROM validation_logs ORDER BY id DESC LIMIT 500", conn_mc) if "validation_logs" in tables_acad else pd.DataFrame()
+        df_phase_diag = pd.read_sql_query("SELECT * FROM phase_diagnosis_log ORDER BY id DESC LIMIT 200", conn_mc) if "phase_diagnosis_log" in tables_acad else pd.DataFrame()
+        df_sr_verif = (
+            pd.read_sql_query(
+                "SELECT * FROM short_range_verification_log WHERE actual_temp_c IS NOT NULL ORDER BY id DESC LIMIT 300",
+                conn_mc,
+            )
+            if "short_range_verification_log" in tables_acad
+            else pd.DataFrame()
+        )
         conn_mc.close()
     except Exception:
-        mc_cols = []
-        df_mc_all = pd.DataFrame()
+        mc_cols, df_mc_all, df_phase_diag, df_sr_verif = [], pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
-    prob_col = next((c for c in ("mc_prob", "predicted_prob", "risk_prob", "prob", "hazard_prob") if c in mc_cols), None)
-    mct_col = next((c for c in ("mc_temp", "predicted_temp", "forecast_temp") if c in mc_cols), None)
-    mcg_col = next((c for c in ("mc_gust", "predicted_gust", "forecast_gust") if c in mc_cols), None)
+    if not df_phase_diag.empty:
+        with st.expander(f"❄️ Erhaç Yağış Fazı (Kar/Yağmur) Teşhis Arşivi ({len(df_phase_diag)} saatlik kayıt)", expanded=False):
+            mismatches = df_phase_diag[df_phase_diag["phase_match"] == 0]
+            st.caption(f"Toplam kayıt: **{len(df_phase_diag)}** • Faz uyuşmazlığı yakalanan saat: **{len(mismatches)}**")
+            st.dataframe(df_phase_diag, use_container_width=True, hide_index=True)
 
-    if not df_mc_all.empty and prob_col is not None:
-        thr_used = float(locals().get("optimal_thr_pct", 35.0))
-        tp_cnt = tn_cnt = fp_cnt = fn_cnt = 0
-        temp_errs, gust_errs = [], []
-        event_rows = []
+    if not df_sr_verif.empty:
+        with st.expander(f"⏱️ 1–3 Saatlik Kısa Vade (Nowcast) Öz-Doğrulama Karnesi ({len(df_sr_verif)} doğrulanan tahmin)", expanded=False):
+            sr_mae = float(np.mean(np.abs(df_sr_verif["pred_temp_c"] - df_sr_verif["actual_temp_c"])))
+            st.caption(f"1–3 saat ileri sıcaklık tahmin ortalama mutlak hatası (MAE): **{sr_mae:.2f} °C**")
+            st.dataframe(df_sr_verif, use_container_width=True, hide_index=True)
 
-        for _, r_mc in df_mc_all.iterrows():
-            raw_p = r_mc.get(prob_col)
-            if pd.isna(raw_p):
-                continue
-            pred_pct = float(raw_p) * 100.0 if float(raw_p) <= 1.0 else float(raw_p)
+    if not df_mc_all.empty and "obs_temp" in mc_cols and "model_temp" in mc_cols:
+        valid_t_df = df_mc_all.dropna(subset=["obs_temp", "model_temp"])
+        if not valid_t_df.empty:
+            t_diffs = valid_t_df["model_temp"].astype(float) - valid_t_df["obs_temp"].astype(float)
+            k1, k2, k3 = st.columns(3)
+            k1.metric("Erhaç Arşiv Gözlem Sayısı", f"{len(valid_t_df)} saat")
+            k2.metric("Ortalama Mutlak Hata (MAE)", f"{float(np.mean(np.abs(t_diffs))):.2f} °C")
+            k3.metric("Ortalama Termal Yanlılık (Bias)", f"{float(np.mean(t_diffs)):+.2f} °C")
 
-            obs_t = float(r_mc["obs_temp"]) if "obs_temp" in mc_cols and pd.notna(r_mc.get("obs_temp")) else None
-            obs_g = float(r_mc["obs_gust"]) if "obs_gust" in mc_cols and pd.notna(r_mc.get("obs_gust")) else None
-            haz_raw = str(r_mc.get("active_hazards") or "").strip() if "active_hazards" in mc_cols else ""
-
-            if obs_t is None and obs_g is None and not haz_raw:
-                continue
-
-            haz_up = haz_raw.upper()
-            has_metar_event = (
-                bool(haz_raw)
-                and haz_raw != "METAR'da belirtilen tehlike kodu yok"
-                and any(k in haz_up for k in ("KAR", "ORAJ", "DOLU", "FIRTINA", "SİS", "SIS", "DON"))
-            )
-            has_gust_event = (obs_g is not None and obs_g >= 45.0)
-            has_frost_event = (obs_t is not None and obs_t <= 0.0)
-
-            actual_event = bool(has_metar_event or has_gust_event or has_frost_event)
-            pred_event = bool(pred_pct >= thr_used)
-
-            if actual_event and pred_event:
-                tp_cnt += 1
-            elif (not actual_event) and (not pred_event):
-                tn_cnt += 1
-            elif (not actual_event) and pred_event:
-                fp_cnt += 1
-            else:
-                fn_cnt += 1
-
-            if mct_col and obs_t is not None and pd.notna(r_mc.get(mct_col)):
-                temp_errs.append(abs(float(r_mc[mct_col]) - obs_t))
-            if mcg_col and obs_g is not None and pd.notna(r_mc.get(mcg_col)):
-                gust_errs.append(abs(float(r_mc[mcg_col]) - obs_g))
-
-            if actual_event or pred_event:
-                obs_desc = []
-                if obs_t is not None:
-                    obs_desc.append(f"{obs_t:.1f}°C")
-                if obs_g is not None:
-                    obs_desc.append(f"{obs_g:.0f} km/s")
-                if has_metar_event:
-                    obs_desc.append(haz_raw)
-                durum_ikon = (
-                    "✅ Olayı Yakaladı" if (actual_event and pred_event)
-                    else ("❌ Olayı Kaçırdı" if actual_event else "⚠️ Yanlış Alarm")
-                )
-                event_rows.append({
-                    "Zaman": str(r_mc.get("timestamp", ""))[:16],
-                    "MetaCast Risk Tahmini": f"%{pred_pct:.1f}",
-                    "Gerçekleşen Durum (LTAT)": " | ".join(obs_desc) if obs_desc else "Kayıtlı",
-                    "Sonuç": durum_ikon,
-                })
-
-        tot_eval = tp_cnt + tn_cnt + fp_cnt + fn_cnt
-        tot_real_events = tp_cnt + fn_cnt
-        tot_calm_hours = tn_cnt + fp_cnt
-
-        if tot_eval > 0:
-            overall_acc = (tp_cnt + tn_cnt) / tot_eval * 100.0
-            event_pod = (tp_cnt / tot_real_events * 100.0) if tot_real_events > 0 else None
-            calm_tnr = (tn_cnt / tot_calm_hours * 100.0) if tot_calm_hours > 0 else None
-
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric(
-                "Genel Başarı Oranı",
-                f"%{overall_acc:.1f}",
-                f"{tp_cnt + tn_cnt} / {tot_eval} saat isabet",
-            )
-            k2.metric(
-                "Gerçek Olay Yakalama",
-                f"%{event_pod:.1f}" if event_pod is not None else "Henüz olay yok",
-                f"{tp_cnt} / {tot_real_events} hadise" if tot_real_events > 0 else "0 kritik hadise",
-            )
-            k3.metric(
-                "Sakin Hava İsabeti",
-                f"%{calm_tnr:.1f}" if calm_tnr is not None else "-",
-                f"{fp_cnt} yanlış alarm",
-                delta_color="inverse",
-            )
-            if temp_errs:
-                t_hit = sum(1 for e in temp_errs if e <= 1.5) / len(temp_errs) * 100.0
-                k4.metric(
-                    "Sıcaklık Öz-İsabeti (±1.5°C)",
-                    f"%{t_hit:.1f}",
-                    f"Ort. Hata: {np.mean(temp_errs):.2f} °C",
-                    delta_color="inverse",
-                )
-            elif gust_errs:
-                g_hit = sum(1 for e in gust_errs if e <= 8.0) / len(gust_errs) * 100.0
-                k4.metric(
-                    "Hamle Öz-İsabeti (±8 km/s)",
-                    f"%{g_hit:.1f}",
-                    f"Ort. Hata: {np.mean(gust_errs):.1f} km/s",
-                    delta_color="inverse",
-                )
-            else:
-                k4.metric("Alarm Karar Eşiği", f"%{thr_used:.1f}", f"{tot_eval} doğrulanan kayıt")
-
-            if event_rows:
-                with st.expander(f"📋 Gerçekleşen Hava Hadiseleri ve Alarm Geçmişi ({len(event_rows)} olay)", expanded=True):
-                    st.dataframe(pd.DataFrame(event_rows[::-1]), use_container_width=True, hide_index=True)
-        else:
-            st.info("Veritabanında henüz eşleştirilebilir gözlem kaydı bulunmuyor.")
-    else:
-        st.info(f"Veritabanında toplam {len(df_mc_all)} kayıt var; risk tahmini sütunu eşleşmedi ({', '.join(mc_cols)}).")
-
-    st.markdown("---")
-    st.markdown("##### 🔬 Aktif Fiziksel ve İstatistiksel Katman Özeti")
-    param_data = [
-        {"Katman": "🌡️ Termal Kalibrasyon", "Yöntem": "Hipsometrik Lapse Rate (0.0065 °C/m) + Radyasyonel Soğuma + LTAT AR(1) Hata Düzeltme", "Veri Kaynağı": "Open-Meteo NWP + NOAA LTAT METAR"},
-        {"Katman": "💨 Orografik Rüzgâr Sönümleme", "Yöntem": "215° Azimut Merkezli Gauss Blokaj Fonksiyonu + Şehir Sürtünme Çarpanı", "Veri Kaynağı": "Beydağları Topografya Geometrisi"},
-        {"Katman": "🌧️ Yağış & Virga Fiziği", "Yöntem": "ECMWF-GFS-ICON Medyan/Varyans Korumalı Ensemble + Çiy Noktası Buharlaşma Faktörü", "Veri Kaynağı": "Çoklu NWP + RainViewer Yardımcı Katman"},
-        {"Katman": "❄️ Yağış Fazı & Kar Birikimi", "Yöntem": "Yaş Termometre (Wet-Bulb) + 850 hPa T + Donma Seviyesi + Kuchera SLR", "Veri Kaynağı": "Dikey Atmosfer Profili"},
-    ]
-    st.dataframe(pd.DataFrame(param_data), use_container_width=True)
     st.stop()
 
 # ==============================================================================
-# 🧪 "WHAT-IF" SİMÜLASYON LABORATUVARI
+# 🧪 "WHAT-IF" SİMÜLASYON LABORATUVARI (16 İSTASYON & 14 ÖZELLİK UYUMLU)
 # ==============================================================================
 if mode == "What-If Laboratuvarı":
-    st.subheader("🧪 'What-If' Atmosfer & Orografi Simülasyon Laboratuvarı")
-    st.caption("Hipotez testleri içindir. Operasyonel canlı veriyi etkilemez.")
+    st.subheader("🧪 'What-If' Çok Katmanlı Atmosfer & Orografi Simülasyon Laboratuvarı")
+    st.caption("Seçtiğiniz istasyonun gerçek eğitilmiş ML modeline sentetik atmosfer profilleri vererek tepkisini test edin.")
 
-    preset_corridor = st.selectbox(
-        "🌪️ Tipik Koridor Senaryosu Seçin:",
-        [
-            "Özel Ayar / Serbest Kontrol",
-            "1. Akdeniz Lodosu (215° - Beydağları Duvarı Blokajı)",
-            "2. Karadeniz / Balkan Soğuğu (340° - Hekimhan/Tohma Girişi)",
-            "3. Fırat Vadi Koridoru (045° - Açık Süper Hücre Girişi)",
-        ],
-    )
+    wi_col_loc, wi_col_pre = st.columns(2)
+    with wi_col_loc:
+        wi_loc_key = st.selectbox(
+            "📍 Test Edilecek İstasyon Modeli:",
+            options=all_active_location_keys(),
+            index=0,
+            format_func=lambda k: ACTIVE_LOCATIONS[k].display_name,
+        )
+    wi_payload, wi_loc, _ = load_hazard_model_payload(wi_loc_key)
 
-    def_gust, def_dir, def_temp, def_pres, def_cloud, def_cape = (55.0, 215.0, 14.0, -1.5, 20, 250)
+    with wi_col_pre:
+        preset_corridor = st.selectbox(
+            "🌪️ Tipik Atmosfer Senaryosu Seçin:",
+            [
+                "Özel Ayar / Serbest Kontrol",
+                "1. Akdeniz Lodosu (215° - Beydağları Duvarı Blokajı)",
+                "2. Karadeniz / Balkan Soğuğu (340° - Kar & Cephe Girişi)",
+                "3. Fırat Vadi Koridoru (045° - Açık Süper Hücre & Dolu)",
+                "4. Açık Kış Gecesi ( Durgun Enverziyon & Zirai Don)",
+            ],
+        )
+
+    def_gust, def_dir, def_temp, def_pres, def_cloud, def_cape, def_t850 = (50.0, 215.0, 12.0, -1.5, 25, 200, 4.0)
     if "1. Akdeniz Lodosu" in preset_corridor:
-        def_gust, def_dir, def_temp, def_pres, def_cloud, def_cape = (65.0, 215.0, 18.0, -1.0, 30, 200)
+        def_gust, def_dir, def_temp, def_pres, def_cloud, def_cape, def_t850 = (65.0, 215.0, 16.0, -1.0, 35, 180, 7.0)
     elif "2. Karadeniz" in preset_corridor:
-        def_gust, def_dir, def_temp, def_pres, def_cloud, def_cape = (45.0, 340.0, -1.5, -2.5, 85, 0)
+        def_gust, def_dir, def_temp, def_pres, def_cloud, def_cape, def_t850 = (46.0, 340.0, -1.2, -3.2, 90, 0, -7.5)
     elif "3. Fırat Vadi" in preset_corridor:
-        def_gust, def_dir, def_temp, def_pres, def_cloud, def_cape = (50.0, 45.0, 26.0, -4.0, 70, 1650)
+        def_gust, def_dir, def_temp, def_pres, def_cloud, def_cape, def_t850 = (54.0, 45.0, 24.0, -4.0, 75, 1650, 14.0)
+    elif "4. Açık Kış" in preset_corridor:
+        def_gust, def_dir, def_temp, def_pres, def_cloud, def_cape, def_t850 = (8.0, 90.0, -2.5, 1.5, 5, 0, -1.0)
 
     w_c1, w_c2, w_c3 = st.columns(3)
     with w_c1:
-        sim_gust = st.slider("Hamle (km/s):", 10.0, 95.0, def_gust)
+        sim_gust = st.slider("Hamle (km/s):", 5.0, 95.0, def_gust)
         sim_dir = st.slider("Esiş Yönü (° Azimut):", 0.0, 360.0, def_dir)
-    with w_c2:
-        sim_temp = st.slider("Sıcaklık (°C):", -12.0, 38.0, def_temp)
         sim_pres_diff = st.slider("3s Basınç Değişimi (ΔP hPa):", -8.0, 6.0, def_pres)
+    with w_c2:
+        sim_temp = st.slider("2m Sıcaklık (°C):", -15.0, 38.0, def_temp)
+        sim_t850 = st.slider("850 hPa (~1500m) Sıcaklığı (°C):", -18.0, 26.0, def_t850)
+        sim_precip = st.slider("Saatlik Yağış (mm):", 0.0, 12.0, 2.2 if ("Karadeniz" in preset_corridor or "Fırat" in preset_corridor) else 0.0)
     with w_c3:
-        sim_cloud = st.slider("Bulutluluk (%):", 0, 100, def_cloud)
+        sim_cloud_low = st.slider("Alçak Bulut Örtüsü (%):", 0, 100, def_cloud)
+        sim_rh = st.slider("Bağıl Nem (%):", 15, 100, 82 if sim_precip > 0 else 55)
         sim_cape = st.slider("CAPE (J/kg):", 0, 2800, def_cape)
 
-    sim_speed = sim_gust * 0.45
+    sim_df = pd.DataFrame({
+        "time": pd.date_range("2026-01-15 00:00", periods=4, freq="h"),
+        "temperature_2m_ecmwf_ifs": [sim_temp - sim_pres_diff * 0.3, sim_temp, sim_temp, sim_temp],
+        "dew_point_2m_ecmwf_ifs": [sim_temp - (100 - sim_rh) * 0.18] * 4,
+        "relative_humidity_2m_ecmwf_ifs": [float(sim_rh)] * 4,
+        "surface_pressure_ecmwf_ifs": [1013.0, 1013.0, 1013.0, 1013.0 + sim_pres_diff],
+        "wind_speed_10m_ecmwf_ifs": [sim_gust * 0.48] * 4,
+        "wind_gusts_10m_ecmwf_ifs": [sim_gust] * 4,
+        "wind_direction_10m_ecmwf_ifs": [sim_dir] * 4,
+        "precipitation_ecmwf_ifs": [sim_precip] * 4,
+        "cloud_cover_ecmwf_ifs": [float(sim_cloud_low)] * 4,
+        "cloud_cover_low_ecmwf_ifs": [float(sim_cloud_low)] * 4,
+        "cloud_cover_mid_ecmwf_ifs": [float(sim_cloud_low) * 0.6] * 4,
+        "cloud_cover_high_ecmwf_ifs": [20.0] * 4,
+        "temperature_850hPa_ecmwf_ifs": [sim_t850] * 4,
+        "temperature_500hPa_ecmwf_ifs": [sim_t850 - (29.0 if sim_cape >= 900 else 21.0)] * 4,
+        "cape": [float(sim_cape)] * 4,
+        "lifted_index_ecmwf_ifs": [-4.5 if sim_cape >= 900 else 1.5] * 4,
+        "convective_inhibition_ecmwf_ifs": [30.0] * 4,
+    })
+    sim_ml = predict_location_hourly(sim_df, wi_loc.key, exact_point_mode=False)
+    sim_prob = float(sim_ml["risk_pct"][-1])
+    sim_event = str(sim_ml["event_labels"][-1])
+    sim_sky = str(sim_ml["sky_labels"][-1])
     sim_blockage = float(calculate_gaussian_blockage(sim_dir))
-    sim_gust_factor = min(5.0, max(1.0, sim_gust / (sim_speed + 1e-5)))
-    sim_is_snow = 1.0 if sim_temp <= 1.5 else 0.0
-    sim_hail_pot = 1.0 if (sim_cape >= 900.0 and sim_temp >= 18.0 and sim_gust >= 40.0) else 0.0
-
-    sim_frost_idx = 1.0 if (sim_temp <= 1.5 and sim_cloud <= 35 and sim_speed <= 14.0) else 0.0
-    sim_dew_dep = 2.0 if sim_cloud <= 35 else 6.0
-    sim_X = np.array([sim_speed, sim_pres_diff, sim_blockage, sim_gust_factor, sim_is_snow, sim_hail_pot, sim_frost_idx, sim_dew_dep][:len(weights)])
-
-    sim_X_norm = (sim_X - mean[:len(sim_X)]) / std[:len(sim_X)]
-    sim_prob = float(sigmoid(np.dot(sim_X_norm, weights[:len(sim_X)]) + bias) * 100.0)
 
     is_blocked = sim_blockage >= 0.70 and sim_pres_diff > -3.0
-    frost_intensity = float(sigmoid((1.8 - sim_temp) * 1.4 + (35.0 - sim_cloud) * 0.05) * 100.0) if (sim_temp <= 1.5 and sim_cloud <= 35) else 0.0
-    convective_intensity = float(sigmoid((sim_cape - 800.0) / 350.0 + (sim_gust - 35.0) / 15.0) * 100.0) if (sim_hail_pot and sim_gust >= 40) else 0.0
-
     if is_blocked and sim_gust >= 45.0:
         attenuation = max(0.25, 1.0 - (0.65 * sim_blockage))
         sim_final_risk = round(sim_prob * attenuation, 1)
-        sim_banner = f"⚠️ DE-WARNING: Rüzgâr ({sim_dir:.0f}°) Beydağları orografik engeline dik çarpıyor! Şehir merkezinde rüzgâr sönümlenecektir."
+        sim_banner = f"⚠️ DE-WARNING ({wi_loc.display_name}): Rüzgâr ({sim_dir:.0f}°) Beydağları engeline dik çarpıyor; havzada sönümlenir."
         banner_color = "warning"
-    elif frost_intensity > 0.0:
-        sim_final_risk = round(max(sim_prob, frost_intensity), 1)
-        sim_banner = "❄️ ZİRAİ DON ALARMI: Gece açık gökyüzü nedeniyle radyasyonel soğuma zemin enverziyonu üretiyor!"
-        banner_color = "error"
-    elif convective_intensity > 0.0:
-        sim_final_risk = round(max(sim_prob, convective_intensity), 1)
-        sim_banner = f"⚡ DOLU / SÜPER HÜCRE TEHLİKESİ: Yüksek CAPE ({sim_cape} J/kg) ve açık koridor konvektif patlama üretiyor!"
-        banner_color = "error"
-    elif sim_gust >= 50.0:
-        sim_final_risk = round(sim_prob, 1)
-        sim_banner = f"🚨 DOĞRULANMIŞ FIRTINA: Hava koridoru açık ({sim_dir:.0f}°), {sim_gust:.1f} km/s şiddetli hamle!"
-        banner_color = "error"
     else:
         sim_final_risk = round(sim_prob, 1)
-        sim_banner = "🟢 DENGELİ KOŞULLAR: Afet riski tespit edilmedi."
-        banner_color = "success"
+        if sim_final_risk >= float(sim_ml["optimal_threshold_pct"]):
+            sim_banner = f"🚨 ML RİSK ALARMI ({wi_loc.display_name}): Teşhis edilen hadise → {sim_event} ({sim_sky})"
+            banner_color = "error"
+        else:
+            sim_banner = f"🟢 DENGELİ KOŞULLAR ({wi_loc.display_name}): Hadise → {sim_event} ({sim_sky})"
+            banner_color = "success"
 
     if banner_color == "error":
         st.error(sim_banner)
@@ -2982,10 +2631,10 @@ if mode == "What-If Laboratuvarı":
         st.success(sim_banner)
 
     r1, r2, r3, r4 = st.columns(4)
-    r1.metric("Simüle Hamle", f"{sim_gust:.1f} km/s")
+    r1.metric("Teşhis Edilen Hadise", sim_event)
     r2.metric("Dağ Blokajı", f"%{sim_blockage * 100:.0f}")
-    r3.metric("Hesaplanan Risk", f"%{sim_final_risk:.1f}")
-    r4.metric("Sıcaklık", f"{sim_temp:.1f}°C")
+    r3.metric("ML Risk Olasılığı", f"%{sim_final_risk:.1f}", delta=f"Eşik: %{sim_ml['optimal_threshold_pct']:.0f}")
+    r4.metric("Dikey Fark (2m - 850hPa)", f"{sim_temp - sim_t850:+.1f}°C")
     st.stop()
 
 # ==============================================================================
@@ -3089,7 +2738,7 @@ if mode == "AI Rota Asistanı":
             obs = st_meta.get("live_obs")
             if obs and obs.get("temp") is not None:
                 hum_txt = f" | Nem: %{obs['humidity']:.0f}" if obs.get("humidity") is not None else ""
-                wind_txt = f" | Rüzgâr (ham): {obs['wind_kmh']:.1f}" if obs.get("wind_kmh") is not None else ""
+                wind_txt = f" | Rüzgâr: {obs['wind_kmh']:.1f} km/s" if obs.get("wind_kmh") is not None else ""
                 obs_html = f"<br><b>Canlı MGM ({obs['rasat_time']}):</b> {obs['temp']:.1f}°C{hum_txt}{wind_txt}"
             else:
                 obs_html = "<br><i>Canlı XML gözlemi bekleniyor</i>"
@@ -3265,9 +2914,15 @@ else:
     
     with search_col_gps:
         st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
-        if st.button("📍 Konumumu Kullan", use_container_width=True, help="Bulunduğunuz köy/vadi/tepe noktasına göre mikro-topoğrafik tahmin hesaplar"):
-            st.session_state.gps_mode = True
-            st.session_state.gps_coords = None
+        if st.session_state.gps_mode:
+            if st.button("✖ Genel İlçe Modu", use_container_width=True, help="GPS mikro-topoğrafyadan çıkıp seçili ilçenin genel tahminine döner"):
+                st.session_state.gps_mode = False
+                st.session_state.gps_coords = None
+                st.rerun()
+        else:
+            if st.button("📍 Konumumu Kullan", use_container_width=True, help="Bulunduğunuz tam noktanın dağ/tepe/vadi/ova ve bakı özelliklerine göre mikro-topoğrafik ML tahmini üretir"):
+                st.session_state.gps_mode = True
+                st.session_state.gps_coords = None
 
     if st.session_state.gps_mode and st.session_state.gps_coords is None:
         loc_data = get_geolocation(component_key="main_gps_loc")
@@ -3280,15 +2935,19 @@ else:
         elif loc_data and "error" in loc_data:
             st.session_state.gps_mode = False
             st.warning("Tarayıcı konum izni reddedildi; ilçe listesinden seçim yapabilirsiniz.")
-    
+
     matched_mgm_obs = None
-    if st.session_state.gps_mode and st.session_state.gps_coords is not None:
+    is_exact_gps_point = bool(st.session_state.gps_mode and st.session_state.gps_coords is not None)
+
+    if is_exact_gps_point:
         dist_lat, dist_lon = st.session_state.gps_coords
-        topo = analyze_micro_topography(dist_lat, dist_lon)
+        topo = analyze_micro_topography(dist_lat, dist_lon, reverse_geocode=True, exact_point_mode=True)
         dist_elev = topo["elev"]
         dist_tag = f"gps_{topo['terrain_type']}"
         dist_profile = f"{topo['place_title']} • {topo['terrain_label']}" if topo["place_title"] != "GPS Konumu" else topo["terrain_label"]
-        active_location_name = topo["place_title"]
+        active_location_name = f"🛰️ {topo['place_title']}"
+        resolved_loc, resolved_distance_km = find_nearest_active_location(dist_lat, dist_lon)
+        lookup_loc_key = resolved_loc.key
     else:
         dist_info = combined_locations[st.session_state.selected_district]
         dist_lat, dist_lon, dist_elev, dist_tag, dist_profile = (
@@ -3298,7 +2957,8 @@ else:
             dist_info["tag"],
             dist_info["profile"],
         )
-        topo = analyze_micro_topography(dist_lat, dist_lon)
+        # Genel ilçe seçiminde noktasal vadi/tepe uyarısı veya mikro-ofset uygulanmaz
+        topo = analyze_micro_topography(dist_lat, dist_lon, reverse_geocode=False, exact_point_mode=False)
         active_location_name = st.session_state.selected_district
         matched_mgm_obs = dist_info.get("live_obs")
         if matched_mgm_obs is None and all_live_mgm_rows:
@@ -3310,74 +2970,39 @@ else:
                     matched_mgm_obs = r_obs
                     break
 
-            if topo.get("transparency_note"):
-                st.info(topo["transparency_note"])
-
-    # --- Konum bazlı gerçek risk modelini yükle ---
-    # Her konum artık KENDİ gerçek eğitilmiş modelini kullanır (Erhaç'ın modeli
-    # değil). Seçilen konum doğrudan aktif değilse (ör. "Merkez", "Yeşilyurt"),
-    # coğrafi olarak en yakın GERÇEK istasyonun modeli kullanılır ve bu
-    # kullanıcıya şeffafça bildirilir.
-    try:
-        from src.locations import ACTIVE_LOCATIONS, DISPLAY_ONLY_LOCATIONS, resolve_to_active_location
-    except ImportError:
-        from locations import ACTIVE_LOCATIONS, DISPLAY_ONLY_LOCATIONS, resolve_to_active_location
-
-    try:
         feed_id_for_lookup = str(dist_info.get("feed_staind") or "").strip()
-    except NameError:
-        feed_id_for_lookup = ""
+        resolved_loc = None
+        resolved_distance_km = None
 
-    resolved_loc = None
-    resolved_distance_km = None
+        if feed_id_for_lookup:
+            for _loc in ACTIVE_LOCATIONS.values():
+                if _loc.mgm_feed_staind and str(_loc.mgm_feed_staind).strip() == feed_id_for_lookup:
+                    resolved_loc = _loc
+                    break
+        if resolved_loc is None and dist_tag in ACTIVE_LOCATIONS:
+            resolved_loc = ACTIVE_LOCATIONS[dist_tag]
+        if resolved_loc is None and dist_tag in DISPLAY_ONLY_LOCATIONS:
+            resolved_loc = resolve_to_active_location(dist_tag)
+            resolved_distance_km = DISPLAY_ONLY_LOCATIONS[dist_tag].nearest_active_proxy_distance_km
+        if resolved_loc is None:
+            resolved_loc, resolved_distance_km = find_nearest_active_location(dist_lat, dist_lon)
+        lookup_loc_key = dist_tag if dist_tag in (list(ACTIVE_LOCATIONS.keys()) + list(DISPLAY_ONLY_LOCATIONS.keys())) else resolved_loc.key
 
-    if feed_id_for_lookup:
-        for _loc in ACTIVE_LOCATIONS.values():
-            if _loc.mgm_feed_staind and str(_loc.mgm_feed_staind).strip() == feed_id_for_lookup:
-                resolved_loc = _loc
-                break
-
-    if resolved_loc is None and dist_tag in ACTIVE_LOCATIONS:
-        resolved_loc = ACTIVE_LOCATIONS[dist_tag]
-
-    if resolved_loc is None and dist_tag in DISPLAY_ONLY_LOCATIONS:
-        resolved_loc = resolve_to_active_location(dist_tag)
-        resolved_distance_km = DISPLAY_ONLY_LOCATIONS[dist_tag].nearest_active_proxy_distance_km
-
-    if resolved_loc is None:
-        best_dist = None
-        for _loc in ACTIVE_LOCATIONS.values():
-            _dlat = (dist_lat - _loc.lat) * 111.0
-            _dlon = (dist_lon - _loc.lon) * 111.0 * math.cos(math.radians(dist_lat))
-            _d_km = math.sqrt(_dlat ** 2 + _dlon ** 2)
-            if best_dist is None or _d_km < best_dist:
-                best_dist, resolved_loc = _d_km, _loc
-        resolved_distance_km = round(best_dist, 1) if best_dist is not None else None
-
-    try:
-        with open(f"models/weights_{resolved_loc.key}.json", "r", encoding="utf-8") as f_loc:
-            loc_payload = json.load(f_loc)
-        weights = np.array(loc_payload["weights"])
-        bias = loc_payload["bias"]
-        mean = np.array(loc_payload["mean"])
-        std = np.array(loc_payload["std"])
+    loc_payload, _, _ = load_hazard_model_payload(resolved_loc.key)
+    if loc_payload:
+        weights = np.asarray(loc_payload["weights"], dtype=float)
+        bias = float(loc_payload["bias"])
+        mean = np.asarray(loc_payload["mean"], dtype=float)
+        std = np.asarray(loc_payload["std"], dtype=float)
         optimal_thr_pct = float(loc_payload.get("optimal_threshold", 0.35)) * 100.0
         last_calib_str = loc_payload.get("last_calibrated_timestamp", "İlk Kurulum")
-        total_calib_logs = loc_payload.get("total_logs_trained", 0)
-        if resolved_distance_km is not None:
-            st.caption(
-                f"🧠 Risk modeli kaynağı: **{resolved_loc.display_name}** "
-                f"(en yakın gerçek istasyon, ~{resolved_distance_km:.1f} km)"
-            )
-        else:
-            st.caption(f"🧠 Risk modeli kaynağı: **{resolved_loc.display_name}**")
-    except Exception as loc_model_err:
-        st.caption(f"⚠️ Bu konum için özel model yüklenemedi, genel (Erhaç) model kullanılıyor: {loc_model_err}")
+        total_calib_logs = int(loc_payload.get("total_logs_trained", 0))
 
     mgm_badge_html = ""
     if matched_mgm_obs and matched_mgm_obs.get("temp") is not None:
         hum_part = f" • Nem %{matched_mgm_obs['humidity']:.0f}" if matched_mgm_obs.get("humidity") is not None else ""
-        mgm_badge_html = f"<br><span style='color: #38bdf8;'>📡 MGM ({matched_mgm_obs['station_name']}): <strong>{matched_mgm_obs['temp']:.1f}°C</strong>{hum_part}</span>"
+        w_part = f" • Rüzgâr {matched_mgm_obs['wind_kmh']:.1f} km/s" if matched_mgm_obs.get("wind_kmh") is not None else ""
+        mgm_badge_html = f"<br><span style='color: #38bdf8;'>📡 Canlı MGM ({matched_mgm_obs['station_name']}): <strong>{matched_mgm_obs['temp']:.1f}°C</strong>{hum_part}{w_part}</span>"
 
     with search_col2:
         st.markdown(
@@ -3391,7 +3016,7 @@ else:
         )
 
     if all_live_mgm_rows:
-        with st.expander(f"📡 Malatya Canlı MGM İstasyon Ağı ({len(all_live_mgm_rows)} İstasyon • SQLite Arşivi)", expanded=False):
+        with st.expander(f"📡 Malatya Canlı MGM İstasyon Ağı ({len(all_live_mgm_rows)} İstasyon • Doğrulanmış Birimler)", expanded=False):
             mgm_table_rows = []
             for item in all_live_mgm_rows:
                 mgm_table_rows.append({
@@ -3399,13 +3024,15 @@ else:
                     "İstasyon": item["station_name"] or item["station_key"],
                     "Sıcaklık (°C)": f"{item['temp']:.1f}" if item.get("temp") is not None else "Veri yok",
                     "Nem (%)": f"{item['humidity']:.0f}" if item.get("humidity") is not None else "Veri yok",
-                    "Rüzgâr (ham)": f"{item['wind_kmh']:.1f}" if item.get("wind_kmh") is not None else "Veri yok",
+                    "Rüzgâr (km/s)": f"{item['wind_kmh']:.1f}" if item.get("wind_kmh") is not None else "Veri yok",
+                    "Yön (°)": f"{item['wind_dir']:.0f}°" if item.get("wind_dir") is not None else "-",
+                    "Durum": item.get("durum_raw") or "-",
                     "Rasat Zamanı": item["rasat_time"] or "-",
                     "Konum Durumu": "Doğrulanmış" if item["coordinate_status"] != "unverified" else "Saha koordinatı bekleniyor",
                 })
             st.dataframe(pd.DataFrame(mgm_table_rows), use_container_width=True, hide_index=True)
 
-    with st.spinner(f"{active_location_name} mikro-topoğrafik verileri yükleniyor..."):
+    with st.spinner(f"{active_location_name} çok katmanlı atmosfer ve ML modelleri çalıştırılıyor..."):
         df_raw, last_update = fetch_live_forecast(dist_lat, dist_lon, dist_tag)
     daily_data, hourly_data = get_malatya_full_7day_forecast(dist_lat, dist_lon, dist_tag)
 
@@ -3414,51 +3041,72 @@ else:
         st.stop()
 
     df_raw = df_raw.copy()
-    for t_col in [c for c in df_raw.columns if c.startswith(("temperature_2m", "dew_point_2m"))]:
-        df_raw[t_col] = df_raw[t_col] + topo["temp_offset"]
-    for w_col in [c for c in df_raw.columns if c.startswith(("wind_speed_10m", "wind_gusts_10m"))]:
-        df_raw[w_col] = df_raw[w_col] * topo["wind_mult"]
-    
     available_dates = sorted(df_raw["time"].dt.date.unique())
     if "current_date" not in st.session_state or st.session_state.current_date not in available_dates:
         st.session_state.current_date = today_date if today_date in available_dates else available_dates[0]
-    
-    # 7 Günlük API Serilerini Yerel Malatya Fiziği ile Güncelle
+
+    # Tüm 10 günlük (3 geçmiş + 7 ileri) pencereyi Birleşik ML Motorundan geçir
+    ml_full = predict_location_hourly(
+        df_raw,
+        lookup_loc_key,
+        exact_point_mode=is_exact_gps_point,
+        point_lat=dist_lat,
+        point_lon=dist_lon,
+        point_topo=topo,
+    )
+    ml_meta = ml_full["model_meta"]
+
+    if is_exact_gps_point:
+        topo_adj = ml_meta.get("topo_adjustment", {})
+        adj_txt = (
+            f" • **Mekânsal-Topoğrafik ML Düzeltmesi:** Ort. Sıcaklık `{topo_adj.get('mean_temp_adj_c', 0.0):+.2f}°C`, "
+            f"Rüzgâr Çarpanı `{topo_adj.get('mean_wind_mult', 1.0):.2f}x` (Referans istasyona göre ΔRakım: `{topo_adj.get('delta_elev_m', 0):+.0f} m`)"
+            if topo_adj.get("applied")
+            else ""
+        )
+        st.info(
+            f"🛰️ **GPS Noktasal Mikro-Topoğrafya Modu Aktif:** `{topo['terrain_label']}` • "
+            f"Bakı: `{topo.get('aspect_label', '-')}` • En yakın referans model: **{resolved_loc.display_name}** (~{resolved_distance_km:.1f} km){adj_txt}"
+        )
+
+    mos_status_txt = "🟢 Sayısal MOS ML Aktif" if ml_meta["temp_ml_active"] else "🟡 Sayısal MOS Veri Biriktiriyor"
+    haz_arch_txt = f"{ml_meta['hazard_feature_count']} Özellikli {'Hibrit GBDT+LogReg' if ml_meta['hazard_has_gbdt'] else 'L2-LogReg'}"
+    proxy_txt = f" (~{resolved_distance_km:.1f} km en yakın istasyon)" if (not is_exact_gps_point and resolved_distance_km is not None) else ""
+    st.caption(
+        f"🧠 **Aktif ML Motoru:** **{resolved_loc.display_name}**{proxy_txt} • "
+        f"`{mos_status_txt}` • `{haz_arch_txt}` ({ml_meta['hazard_live_records']} canlı gözlem)"
+    )
+
+    # 7 Günlük Tahmin Serilerini Doğrudan Birleşik ML Motorundan Doldur (sabit formül yerine gerçek ML)
     sunrise_list = daily_data.get("sunrise", [])
     sunset_list = daily_data.get("sunset", [])
-    daily_popmax_list = daily_data.get("precipitation_probability_max", [])
-    
-    raw_7d_temps = hourly_data.get("temperature_2m", [])
-    raw_7d_dews = hourly_data.get("dew_point_2m", [])
-    raw_7d_precips = hourly_data.get("precipitation", [])
     raw_7d_pops = hourly_data.get("precipitation_probability", [])
-    raw_7d_clouds = hourly_data.get("cloud_cover", [])
     raw_7d_codes = hourly_data.get("weather_code", [])
-    raw_7d_capes = hourly_data.get("cape", [])
-    raw_7d_gusts = hourly_data.get("wind_gusts_10m", [])
-    raw_7d_wdirs = hourly_data.get("wind_direction_10m", [])
-    
+
+    future_mask_7d = (df_raw["time"].dt.date >= today_date).to_numpy()
+    ml_7d_temps = ml_full["temp_c"][future_mask_7d]
+    ml_7d_precips = ml_full["precip_mm"][future_mask_7d]
+    ml_7d_clouds = ml_full["cloud_pct"][future_mask_7d]
+    ml_7d_capes = ml_full["atm"]["cape"][future_mask_7d]
+    ml_7d_codes = ml_full["atm"]["wmo_code"][future_mask_7d]
+
+    n_7d = min(168, len(ml_7d_temps))
     api_hourly_temps, api_hourly_precips, api_hourly_pops = [], [], []
     api_hourly_clouds, api_hourly_codes, api_hourly_capes = [], [], []
-    
-    for idx_7d in range(len(raw_7d_temps)):
-        h_of_day = idx_7d % 24
-        rt = (raw_7d_temps[idx_7d] if raw_7d_temps[idx_7d] is not None else 15.0) + topo["temp_offset"]
-        rd = (raw_7d_dews[idx_7d] if (idx_7d < len(raw_7d_dews) and raw_7d_dews[idx_7d] is not None) else (rt - 5.0)) + topo["temp_offset"]
-        rp = raw_7d_precips[idx_7d] if (idx_7d < len(raw_7d_precips) and raw_7d_precips[idx_7d] is not None) else 0.0
-        rg = (raw_7d_gusts[idx_7d] if (idx_7d < len(raw_7d_gusts) and raw_7d_gusts[idx_7d] is not None) else 12.0) * topo["wind_mult"]
-        rw = raw_7d_wdirs[idx_7d] if (idx_7d < len(raw_7d_wdirs) and raw_7d_wdirs[idx_7d] is not None) else 0.0
-        rc = raw_7d_clouds[idx_7d] if (idx_7d < len(raw_7d_clouds) and raw_7d_clouds[idx_7d] is not None) else 20.0
-        rcode = raw_7d_codes[idx_7d] if (idx_7d < len(raw_7d_codes) and raw_7d_codes[idx_7d] is not None) else 0
-        rcape = raw_7d_capes[idx_7d] if (idx_7d < len(raw_7d_capes) and raw_7d_capes[idx_7d] is not None) else 0.0
-        rpop = raw_7d_pops[idx_7d] if (idx_7d < len(raw_7d_pops) and raw_7d_pops[idx_7d] is not None) else 0
 
-        adj_t, adj_p, _ = apply_merkez_local_physics(rt, rp, rg, rw, rc, rd, h_of_day)
+    for idx_7d in range(n_7d):
+        adj_t = float(ml_7d_temps[idx_7d])
+        adj_p = float(ml_7d_precips[idx_7d])
+        rc = float(ml_7d_clouds[idx_7d])
+        rcape = float(ml_7d_capes[idx_7d])
+        rcode = int(raw_7d_codes[idx_7d]) if (idx_7d < len(raw_7d_codes) and raw_7d_codes[idx_7d] is not None) else int(ml_7d_codes[idx_7d])
+        rpop = int(raw_7d_pops[idx_7d]) if (idx_7d < len(raw_7d_pops) and raw_7d_pops[idx_7d] is not None) else (75 if adj_p >= 0.2 else 10)
+
         api_hourly_temps.append(adj_t)
         api_hourly_precips.append(adj_p)
-        api_hourly_pops.append(int(rpop) if adj_p > 0.0 else min(int(rpop), 15))
+        api_hourly_pops.append(rpop if adj_p > 0.0 else min(rpop, 18))
         api_hourly_clouds.append(rc)
-        api_hourly_codes.append(int(rcode))
+        api_hourly_codes.append(rcode)
         api_hourly_capes.append(rcape)
 
     rv_helper = analyze_live_radar_echo_malatya(float(dist_lat), float(dist_lon)) if mode == "Canlı Operasyonel" else {"status": "unknown"}
@@ -3574,65 +3222,70 @@ else:
             df["wind_gusts_10m_gfs_seamless"] = 22.0
             df["wind_gusts_10m_icon_seamless"] = 23.0
     
-    ecmwf = get_clean_series(df, "wind_gusts_10m_ecmwf_ifs", 10.0)
-    gfs = get_clean_series(df, "wind_gusts_10m_gfs_seamless", 10.0, fallback_series=ecmwf)
-    icon_gusts = get_clean_series(df, "wind_gusts_10m_icon_seamless", 10.0, fallback_series=ecmwf)
-    
-    gust_mean = (ecmwf + gfs + icon_gusts) / 3.0
+    # Seçili Günün Çerçevesini Birleşik ML Motorundan Çıkar
+    day_mask_raw = (df_raw["time"].dt.date == st.session_state.current_date).to_numpy()
+    if not np.any(day_mask_raw):
+        day_mask_raw = (df_raw["time"].dt.date == available_dates[0]).to_numpy()
+
+    if mode != "Canlı Operasyonel":
+        ml_day = predict_location_hourly(
+            df,
+            lookup_loc_key,
+            exact_point_mode=is_exact_gps_point,
+            point_lat=dist_lat,
+            point_lon=dist_lon,
+            point_topo=topo,
+        )
+    else:
+        ml_day = {
+            k: (v[day_mask_raw] if isinstance(v, np.ndarray) and len(v) == len(df_raw) else v)
+            for k, v in ml_full.items()
+        }
+        ml_day["event_labels"] = [ml_full["event_labels"][i] for i in np.nonzero(day_mask_raw)[0]]
+        ml_day["event_colors"] = [ml_full["event_colors"][i] for i in np.nonzero(day_mask_raw)[0]]
+        ml_day["sky_labels"] = [ml_full["sky_labels"][i] for i in np.nonzero(day_mask_raw)[0]]
+        ml_day["event_probabilities"] = {
+            ek: ev[day_mask_raw] for ek, ev in ml_full["event_probabilities"].items()
+        }
+        ml_day["atm"] = {
+            ak: (av[day_mask_raw] if isinstance(av, np.ndarray) and len(av) == len(df_raw) else av)
+            for ak, av in ml_full["atm"].items()
+        }
+
+    atm_day = ml_day["atm"]
+    ecmwf = pd.Series(atm_day["ec_g"], index=df.index, dtype=float)
+    gfs = pd.Series(atm_day["gfs_g"], index=df.index, dtype=float)
+    icon_gusts = pd.Series(atm_day["icon_g"], index=df.index, dtype=float)
+
+    gust_mean = pd.Series(ml_day["gust_kmh"], index=df.index, dtype=float)
     gust_std = np.std([ecmwf.values, gfs.values, icon_gusts.values], axis=0)
-    
+
     peak_idx = int(np.argmax(gust_mean.values))
     peak_time = df["time"].iloc[peak_idx].strftime("%H:00")
     peak_gust = float(gust_mean.iloc[peak_idx])
-    wind_dir_series = get_clean_series(df, "wind_direction_10m_ecmwf_ifs", 0.0)
+    wind_dir_series = pd.Series(atm_day["w_dir"], index=df.index, dtype=float)
     live_wind_deg = float(wind_dir_series.iloc[peak_idx])
-    
-    pressure_series = get_clean_series(df, "surface_pressure_ecmwf_ifs", 1013.25)
-    pressure_diff = pressure_series.diff(periods=3).fillna(0)
-    mountain_blockage = calculate_gaussian_blockage(wind_dir_series)
-    
-    w_speed_series = get_clean_series(df, "wind_speed_10m_ecmwf_ifs", 5.0)
-    gust_factor = (gust_mean / (w_speed_series + 1e-5)).clip(1.0, 5.0)
-    
-    t_ec = get_clean_series(df, "temperature_2m_ecmwf_ifs", 15.0)
-    t_gfs = get_clean_series(df, "temperature_2m_gfs_seamless", 15.0, fallback_series=t_ec)
-    t_icon = get_clean_series(df, "temperature_2m_icon_seamless", 15.0, fallback_series=t_ec)
-    t_stack = np.vstack([t_ec.values, t_gfs.values, t_icon.values])
-    t_med = np.median(t_stack, axis=0)
-    t_mean = np.mean(t_stack, axis=0)
-    t_spr = np.ptp(t_stack, axis=0)
-    raw_temp_s = pd.Series(np.where(t_spr > 3.0, 0.70 * t_med + 0.30 * t_mean, t_mean), index=df.index)
 
-    p_ec = get_clean_series(df, "precipitation_ecmwf_ifs", 0.0)
-    p_gfs = get_clean_series(df, "precipitation_gfs_seamless", 0.0, fallback_series=p_ec)
-    p_icon = get_clean_series(df, "precipitation_icon_seamless", 0.0, fallback_series=p_ec)
-    p_stack = np.vstack([p_ec.values, p_gfs.values, p_icon.values])
-    p_med = np.median(p_stack, axis=0)
-    p_mean = np.mean(p_stack, axis=0)
-    rain_cnt = np.sum(p_stack >= 0.1, axis=0)
-    raw_precip_s = pd.Series(np.where(rain_cnt <= 1, p_med, 0.60 * p_med + 0.40 * p_mean), index=df.index)
-    cloud_cover = get_clean_series(df, "cloud_cover_ecmwf_ifs", 20.0, fallback_series=get_clean_series(df, "cloud_cover", 20.0))
-    cape_series = get_clean_series(df, "cape", 0.0)
-    dew_point_series = get_clean_series(df, "dew_point_2m_ecmwf_ifs", 10.0, fallback_series=(raw_temp_s - 4.0))
-    
-    # Seçili gün için yerel fizik düzeltmeli sıcaklık ve yağış serileri
-    adj_temps_day, adj_precips_day = [], []
-    for idx_row in range(len(df)):
-        h_r = int(df["time"].iloc[idx_row].hour)
-        at, ap, _ = apply_merkez_local_physics(
-            raw_temp_s.iloc[idx_row],
-            raw_precip_s.iloc[idx_row],
-            gust_mean.iloc[idx_row],
-            wind_dir_series.iloc[idx_row],
-            cloud_cover.iloc[idx_row],
-            dew_point_series.iloc[idx_row],
-            h_r,
-        )
-        adj_temps_day.append(at)
-        adj_precips_day.append(ap)
-    
-    temp = pd.Series(adj_temps_day, index=df.index, dtype=float)
-    precip = pd.Series(adj_precips_day, index=df.index, dtype=float)
+    pressure_series = pd.Series(ml_day["pressure_hpa"], index=df.index, dtype=float)
+    pressure_diff = pd.Series(atm_day["pressure_diff_3h"], index=df.index, dtype=float)
+    mountain_blockage = pd.Series(atm_day["mountain_blockage"], index=df.index, dtype=float)
+
+    w_speed_series = pd.Series(ml_day["wind_kmh"], index=df.index, dtype=float)
+    gust_factor = (gust_mean / (w_speed_series + 1e-5)).clip(1.0, 5.0)
+
+    t_ec = pd.Series(atm_day["ec_t"], index=df.index, dtype=float)
+    t_gfs = pd.Series(atm_day["gfs_t"], index=df.index, dtype=float)
+    t_icon = pd.Series(atm_day["icon_t"], index=df.index, dtype=float)
+
+    cloud_cover = pd.Series(ml_day["cloud_pct"], index=df.index, dtype=float)
+    cloud_low_s = pd.Series(ml_day["cloud_low_pct"], index=df.index, dtype=float)
+    cloud_mid_s = pd.Series(ml_day["cloud_mid_pct"], index=df.index, dtype=float)
+    cloud_high_s = pd.Series(ml_day["cloud_high_pct"], index=df.index, dtype=float)
+    cape_series = pd.Series(atm_day["cape"], index=df.index, dtype=float)
+    dew_point_series = pd.Series(ml_day["dew_point_c"], index=df.index, dtype=float)
+
+    temp = pd.Series(ml_day["temp_c"], index=df.index, dtype=float)
+    precip = pd.Series(ml_day["precip_mm"], index=df.index, dtype=float)
     if st.session_state.current_date == today_date and _now_h_blend < len(precip) and _now_h_blend < len(api_hourly_precips):
         if api_hourly_precips[_now_h_blend] > float(precip.iloc[_now_h_blend]):
             precip.iloc[_now_h_blend] = float(api_hourly_precips[_now_h_blend])
@@ -3647,11 +3300,11 @@ else:
                     api_hourly_pops[_sim_offset + _h_i] = 90 if float(precip.iloc[_h_i]) > 0.1 else 10
                     api_hourly_clouds[_sim_offset + _h_i] = float(cloud_cover.iloc[_h_i])
                     api_hourly_capes[_sim_offset + _h_i] = float(cape_series.iloc[_h_i])
-    
+
     night_mask = (df["time"].dt.hour >= 21) | (df["time"].dt.hour <= 7)
     night_temps = temp[night_mask]
-    night_clouds = cloud_cover[night_mask]
-    
+    night_clouds = pd.Series(ml_day["effective_ir_cloud_pct"], index=df.index, dtype=float)[night_mask]
+
     if not night_temps.empty:
         night_min_temp = float(night_temps.min())
         night_min_idx = night_temps.idxmin()
@@ -3661,103 +3314,46 @@ else:
         night_min_temp = float(temp.min())
         night_min_time = df["time"].iloc[int(temp.argmin())].strftime("%H:00")
         night_avg_cloud = float(cloud_cover.mean())
-    
-    wet_bulb_s = get_clean_series(df, "wet_bulb_temperature_2m_ecmwf_ifs", 10.0, fallback_series=(temp - 1.5))
-    t850_s = get_clean_series(df, "temperature_850hPa_ecmwf_ifs", 5.0, fallback_series=(temp - 4.0))
-    t500_s = get_clean_series(df, "temperature_500hPa_ecmwf_ifs", -18.0, fallback_series=(temp - 22.0))
-    frz_level_s = get_clean_series(df, "freezing_level_height_ecmwf_ifs", 2000.0, fallback_series=pd.Series(2000.0, index=df.index))
-    soil_t_s = get_clean_series(df, "soil_temperature_0cm_ecmwf_ifs", 10.0, fallback_series=temp)
-    visib_s = get_clean_series(df, "visibility_ecmwf_ifs", 10000.0, fallback_series=pd.Series(10000.0, index=df.index))
-    cin_s = get_clean_series(df, "convective_inhibition_ecmwf_ifs", 50.0, fallback_series=pd.Series(50.0, index=df.index))
-    li_s = get_clean_series(df, "lifted_index_ecmwf_ifs", 2.0, fallback_series=pd.Series(2.0, index=df.index))
-    w850_s = get_clean_series(df, "wind_speed_850hPa_ecmwf_ifs", 20.0, fallback_series=gust_mean)
-    blh_s = get_clean_series(df, "boundary_layer_height_ecmwf_ifs", 500.0, fallback_series=pd.Series(500.0, index=df.index))
 
-    # 1. Zirai Don & Radyasyon Ayazı: Gece açık gökyüzü + zemin/çiy noktası donma eşiği + sığ sınır tabaka (enverziyon)
+    wet_bulb_s = pd.Series(ml_day["wet_bulb_c"], index=df.index, dtype=float)
+    t850_s = pd.Series(atm_day["t850"], index=df.index, dtype=float)
+    t700_s = pd.Series(atm_day["t700"], index=df.index, dtype=float)
+    t500_s = pd.Series(atm_day["t500"], index=df.index, dtype=float)
+    frz_level_s = pd.Series(atm_day["frz_level"], index=df.index, dtype=float)
+    soil_t_s = pd.Series(atm_day["soil_t"], index=df.index, dtype=float)
+    visib_s = pd.Series(atm_day["vis_m"], index=df.index, dtype=float)
+    cin_s = pd.Series(atm_day["cin"], index=df.index, dtype=float)
+    li_s = pd.Series(atm_day["li"], index=df.index, dtype=float)
+    w850_s = pd.Series(atm_day["w850"], index=df.index, dtype=float)
+    blh_s = pd.Series(atm_day["blh"], index=df.index, dtype=float)
+
     night_soil_min = float(soil_t_s[night_mask].min()) if not night_temps.empty else float(soil_t_s.min())
     night_dew_min = float(dew_point_series[night_mask].min()) if not night_temps.empty else float(dew_point_series.min())
     is_radiation_frost_danger = (
         (night_min_temp <= 1.5 or night_soil_min <= 0.0)
-        and night_avg_cloud <= 35.0
+        and night_avg_cloud <= 38.0
         and night_dew_min <= 0.5
     )
 
-    # 2. Saatlik Hadise Sınıflandırması (Kar, Dolu/Oraj, Sis, Kuvvetli Yağmur)
-    precip_types = []
-    precip_colors = []
-    for t_val, wb_val, dew_val, t850_val, t500_val, frz_val, soil_val, vis_val, p_val, g_val, c_val, cin_val, li_val in zip(
-        temp.values,
-        wet_bulb_s.values,
-        dew_point_series.values,
-        t850_s.values,
-        t500_s.values,
-        frz_level_s.values,
-        soil_t_s.values,
-        visib_s.values,
-        precip.values,
-        gust_mean.values,
-        cape_series.values,
-        cin_s.values,
-        li_s.values,
-    ):
-        # Konvektif Dolu / Süper Hücre: Yüksek CAPE + düşük CIN + negatif Lifted Index + uygun donma yüksekliği
-        is_convective_hail = (
-            (c_val >= 800.0 and cin_val <= 100.0 and li_val <= -2.0 and p_val >= 0.5)
-            or (t500_val <= -22.0 and c_val >= 600.0 and g_val >= 40.0)
-        )
-
-        if p_val <= 0.05:
-            if vis_val <= 1000.0 or ((t_val - dew_val) <= 1.2 and g_val <= 10.0):
-                precip_types.append("🌫️ Yoğun Sis / Pus" if t_val > 0 else "🌫️ Kırağı / Donan Sis")
-                precip_colors.append("#94a3b8")
-            else:
-                precip_types.append("Yağış Yok")
-                precip_colors.append("rgba(0,0,0,0)")
-        elif is_convective_hail:
-            precip_types.append("⚡ Dolu / Süper Hücre")
-            precip_colors.append("#e91e63")
-        elif (wb_val <= 0.5) or (dist_elev is not None and t850_val <= -5.0 and frz_val <= (dist_elev + 250)):
-            if soil_val <= 0.5:
-                precip_types.append("❄️ Kar (Örtü Yapıcı)")
-            else:
-                precip_types.append("🌨️ Kar / Zemin Islak")
-            precip_colors.append("#90caf9")
-        elif wb_val <= 1.8 and t850_val <= -3.0:
-            precip_types.append("🌨️ Karla Karışık Yağmur")
-            precip_colors.append("#64b5f6")
-        else:
-            precip_types.append("💧 Sıvı Yağmur")
-            precip_colors.append("#0288d1")
+    precip_types = ml_day["event_labels"]
+    precip_colors = ml_day["event_colors"]
+    sky_labels_day = ml_day["sky_labels"]
+    event_probs_day = ml_day["event_probabilities"]
 
     df["precip_type"] = pd.Series(precip_types, index=df.index)
-    is_snow_phase = df["precip_type"].str.contains("Kar", na=False).astype(int)
-    hail_potential = (df["precip_type"] == "⚡ Dolu / Süper Hücre").astype(int)
-
-    # 3. Üst Seviye Rüzgâr Aktarımı (850 hPa Jet + Derin Karışım Tabakası -> Yer Hamlesi Riski)
+    df["sky_label"] = pd.Series(sky_labels_day, index=df.index)
+    is_snow_phase = df["precip_type"].str.contains("Kar|Tipi", na=False).astype(int)
+    hail_potential = df["precip_type"].str.contains("Dolu|Gök Gürültülü", na=False).astype(int)
     momentum_transfer_risk = ((w850_s >= 55.0) & (blh_s >= 1200.0)).astype(int)
-    
-    _cc_col = next((c for c in df.columns if "cloud_cover" in c), None)
-    _cc_vals = df[_cc_col].astype(float).fillna(50.0).values if _cc_col else np.full(len(df), 50.0)
-    frost_index = ((temp.values <= 1.5) & (_cc_vals <= 35.0) & (w_speed_series.values <= 14.0)).astype(float)
-    dew_depression = np.clip(temp.values - dew_point_series.values, 0.0, 25.0)
-    X_input = np.column_stack([
-        w_speed_series.values,
-        pressure_diff.values,
-        mountain_blockage.values,
-        gust_factor.values,
-        is_snow_phase.values,
-        hail_potential.values,
-        frost_index,
-        dew_depression,
-    ])[:, :len(weights)]
-    
-    X_norm = (X_input - mean) / std
-    probabilities = sigmoid(np.dot(X_norm, weights) + bias) * 100.0
-    
+
+    probabilities = np.asarray(ml_day["risk_pct"], dtype=float)
+    xai_contributions_day = ml_day["xai_contributions"]
+    xai_meta_day = ml_day["xai_feature_meta"]
+
     if "Yanlış Alarm" in mode:
         risk_score = float(probabilities.max() * max(0.25, 1.0 - 0.65 * float(mountain_blockage.max())))
     elif is_radiation_frost_danger:
-        frost_dynamic = float(sigmoid((1.8 - min(night_min_temp, night_soil_min)) * 1.4 + (35.0 - night_avg_cloud) * 0.05) * 100.0)
+        frost_dynamic = float(np.max(event_probs_day["frost"]))
         risk_score = max(float(probabilities.max()), frost_dynamic)
     else:
         risk_score = float(probabilities.max())
@@ -3821,20 +3417,30 @@ else:
     cmd_c1, cmd_c2, cmd_c3, cmd_c4, cmd_c5 = st.columns([1.25, 1.35, 1.15, 1.15, 1.1])
     
     with cmd_c1:
-        is_merkez_selected = (dist_tag == "merkez")
-        card1_temp = merkez_t_est if (is_merkez_selected and merkez_t_est is not None) else round(mod_temp_now, 1)
-        card1_gust = merkez_g_est if (is_merkez_selected and merkez_g_est is not None) else round(mod_gust_now, 1)
-        card1_feels = calculate_feels_like(card1_temp, card1_gust, metar.get("rh_pct") or 50.0)
+        card1_temp = round(mod_temp_now, 1)
+        card1_gust = round(mod_gust_now, 1)
+        card1_rh = float(ml_day["rh_pct"][cur_idx]) if len(ml_day["rh_pct"]) > cur_idx else (metar.get("rh_pct") or 50.0)
+        card1_feels = calculate_feels_like(card1_temp, card1_gust, card1_rh)
         st.metric(
-            label=f"📍 {active_location_name.split(' (')[0]} (Anlık)",
+            label=f"📍 {active_location_name.split(' (')[0]} (ML Tahmin)",
             value=f"{card1_temp}°C" if card1_temp is not None else "--",
             delta=f"Hamle: {card1_gust} km/s",
             delta_color="off",
         )
         st.caption(f"Rakım: **{f'{dist_elev} m' if dist_elev is not None else 'Veri yok'}** | Hissedilen: **{card1_feels}°C**")
-    
+
     with cmd_c2:
-        if dist_tag == "merkez":
+        if matched_mgm_obs and matched_mgm_obs.get("temp") is not None:
+            mgm_w_txt = f"{matched_mgm_obs['wind_kmh']:.1f} km/s" if matched_mgm_obs.get("wind_kmh") is not None else "Rüzgâr yok"
+            mgm_h_txt = f"Nem %{matched_mgm_obs['humidity']:.0f}" if matched_mgm_obs.get("humidity") is not None else ""
+            st.metric(
+                label=f"📡 {matched_mgm_obs['station_name']} (Canlı MGM)",
+                value=f"{matched_mgm_obs['temp']:.1f}°C",
+                delta=f"{mgm_w_txt} • {mgm_h_txt}".strip(" •"),
+                delta_color="off",
+            )
+            st.caption(f"Rasat: **{matched_mgm_obs['rasat_time']}**")
+        elif dist_tag in ("merkez", "erhac"):
             st.metric(
                 label="📡 Erhaç (LTAT) İstasyonu",
                 value=f"{obs_gust} km/s" if obs_gust is not None else "Veri Yok",
@@ -3845,14 +3451,14 @@ else:
             st.caption(f"Görüş: **{vis_str}** | {rel_badge}")
         else:
             dist_pres_now = round(mod_pres_now, 1)
-            dist_rh_now = int(round(float(get_clean_series(df, "relative_humidity_2m", 60.0).iloc[cur_idx]))) if "relative_humidity_2m" in df.columns else 60
+            dist_rh_now = int(round(float(ml_day["rh_pct"][cur_idx]))) if len(ml_day["rh_pct"]) > cur_idx else 60
             st.metric(
                 label=f"🧭 {active_location_name.split(' (')[0]} Atmosfer",
                 value=f"{dist_pres_now} hPa",
                 delta=f"Bağıl Nem: %{dist_rh_now}",
                 delta_color="off",
             )
-            st.caption(f"Koridor: **{dist_profile.split('&')[0].strip()}**")
+            st.caption(f"Gökyüzü: **{sky_labels_day[cur_idx]}**")
 
     with cmd_c3:
         st.metric(
@@ -3891,6 +3497,7 @@ else:
             "gelecekteki tahminlerini gerçek gözlemlerle karşılaştırıp öğrenmesi için kullanılır."
         )
 
+
         feedback_options = [
             "☀️ Açık / Kuru",
             "💧 Yağmur",
@@ -3913,19 +3520,6 @@ else:
             feedback_submitted = st.button("Gönder", use_container_width=True, key="user_feedback_submit")
 
         if feedback_submitted:
-            new_entry = {
-                "submitted_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M:%S"),
-                "location_key": dist_tag,
-                "location_display_name": active_location_name,
-                "lat": float(dist_lat),
-                "lon": float(dist_lon),
-                "reported_event": selected_feedback,
-                "model_predicted_event": df["precip_type"].iloc[cur_idx] if "precip_type" in df.columns and len(df) > cur_idx else None,
-                "model_predicted_risk_pct": float(risk_score) if isinstance(risk_score, (int, float)) else None,
-            }
-            new_line = json.dumps(new_entry, ensure_ascii=False)
-            file_path = "data/user_feedback.jsonl"
-
             try:
                 import base64 as _b64
 
@@ -3933,47 +3527,53 @@ else:
                     github_token = st.secrets.get("GITHUB_TOKEN", None)
                 except Exception:
                     github_token = None
+                if not github_token:
+                    raise RuntimeError("GITHUB_TOKEN tanımlı değil (Streamlit Secrets kontrol edin).")
 
-                if github_token:
-                    repo = "ozirmakahmet/metacast-malatya"
-                    api_url = f"https://api.github.com/repos/{repo}/contents/{file_path}"
-                    headers = {
-                        "Authorization": f"Bearer {github_token}",
-                        "Accept": "application/vnd.github+json",
-                    }
+                repo = "ozirmakahmet/metacast-malatya"
+                file_path = "data/user_feedback.jsonl"
+                api_url = f"https://api.github.com/repos/{repo}/contents/{file_path}"
+                headers = {
+                    "Authorization": f"Bearer {github_token}",
+                    "Accept": "application/vnd.github+json",
+                }
 
-                    get_resp = requests.get(api_url, headers=headers, timeout=10)
-                    if get_resp.status_code == 200:
-                        file_info = get_resp.json()
-                        current_content = _b64.b64decode(file_info["content"]).decode("utf-8")
-                        updated_content = current_content.rstrip("\n") + "\n" + new_line + "\n"
-                        sha = file_info["sha"]
-                    elif get_resp.status_code == 404:
-                        updated_content = new_line + "\n"
-                        sha = None
-                    else:
-                        raise RuntimeError(f"GitHub dosya okuma hatası: {get_resp.status_code}")
+                new_entry = {
+                    "submitted_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+                    "location_key": dist_tag,
+                    "location_display_name": active_location_name,
+                    "lat": float(dist_lat),
+                    "lon": float(dist_lon),
+                    "reported_event": selected_feedback,
+                    "model_predicted_event": df["precip_type"].iloc[cur_idx] if "precip_type" in df.columns and len(df) > cur_idx else None,
+                    "model_predicted_risk_pct": float(risk_score) if isinstance(risk_score, (int, float)) else None,
+                }
+                new_line = json.dumps(new_entry, ensure_ascii=False)
 
-                    put_payload = {
-                        "message": f"Kullanıcı geri bildirimi: {selected_feedback} ({active_location_name})",
-                        "content": _b64.b64encode(updated_content.encode("utf-8")).decode("utf-8"),
-                    }
-                    if sha:
-                        put_payload["sha"] = sha
-
-                    put_resp = requests.put(api_url, headers=headers, json=put_payload, timeout=10)
-                    if put_resp.status_code not in (200, 201):
-                        raise RuntimeError(f"GitHub yazma yanıtı: {put_resp.status_code}")
-
-                    os.makedirs("data", exist_ok=True)
-                    with open(file_path, "a", encoding="utf-8") as f_local:
-                        f_local.write(new_line + "\n")
-                    st.success("Teşekkürler! Geri bildiriminiz kalıcı olarak GitHub arşivine kaydedildi.")
+                get_resp = requests.get(api_url, headers=headers, timeout=10)
+                if get_resp.status_code == 200:
+                    file_info = get_resp.json()
+                    current_content = _b64.b64decode(file_info["content"]).decode("utf-8")
+                    updated_content = current_content.rstrip("\n") + "\n" + new_line + "\n"
+                    sha = file_info["sha"]
+                elif get_resp.status_code == 404:
+                    updated_content = new_line + "\n"
+                    sha = None
                 else:
-                    os.makedirs("data", exist_ok=True)
-                    with open(file_path, "a", encoding="utf-8") as f_local:
-                        f_local.write(new_line + "\n")
-                    st.info("Geri bildiriminiz yerel `data/user_feedback.jsonl` dosyasına kaydedildi (GitHub kalıcılığı için Streamlit Secrets içinde `GITHUB_TOKEN` tanımlı olmalıdır).")
+                    raise RuntimeError(f"GitHub dosya okuma hatası: {get_resp.status_code}")
+
+                put_payload = {
+                    "message": f"Kullanıcı geri bildirimi: {selected_feedback} ({active_location_name})",
+                    "content": _b64.b64encode(updated_content.encode("utf-8")).decode("utf-8"),
+                }
+                if sha:
+                    put_payload["sha"] = sha
+
+                put_resp = requests.put(api_url, headers=headers, json=put_payload, timeout=10)
+                if put_resp.status_code in (200, 201):
+                    st.success("Teşekkürler! Geri bildiriminiz kalıcı olarak kaydedildi.")
+                else:
+                    st.warning(f"Geri bildirim kaydedilemedi (GitHub yanıtı: {put_resp.status_code}).")
             except Exception as fb_error:
                 st.warning(f"Geri bildirim kaydedilemedi: {fb_error}")
     base_temp_day = temp.copy()
@@ -4239,59 +3839,29 @@ else:
             selected_dt=st.session_state.current_date,
             now_tr=datetime.now(TR_TZ),
         )
-        _t_col = next((c for c in df.columns if "temperature_2m" in c), None)
-        if _t_col:
-            df[_t_col] = temp.values
+        for _tc in ("temperature_2m_ecmwf_ifs", "temperature_2m_gfs_seamless", "temperature_2m_icon_seamless", "temperature_2m"):
+            if _tc in df.columns:
+                df[_tc] = temp.values
+        for _pc in ("precipitation_ecmwf_ifs", "precipitation_gfs_seamless", "precipitation_icon_seamless", "precipitation"):
+            if _pc in df.columns:
+                df[_pc] = precip.values
 
-        precip_types, precip_colors = [], []
-        for t_val, wb_val, dew_val, t850_val, t500_val, frz_val, soil_val, vis_val, p_val, g_val, c_val, cin_val, li_val in zip(
-            temp.values, wet_bulb_s.values, dew_point_series.values, t850_s.values, t500_s.values,
-            frz_level_s.values, soil_t_s.values, visib_s.values, precip.values, gust_mean.values,
-            cape_series.values, cin_s.values, li_s.values,
-        ):
-            is_convective_hail = (
-                (c_val >= 800.0 and cin_val <= 100.0 and li_val <= -2.0 and p_val >= 0.5)
-                or (t500_val <= -22.0 and c_val >= 600.0 and g_val >= 40.0)
-            )
-            if p_val <= 0.05:
-                if vis_val <= 1000.0 or ((t_val - dew_val) <= 1.2 and g_val <= 10.0):
-                    precip_types.append("🌫️ Yoğun Sis / Pus" if t_val > 0 else "🌫️ Kırağı / Donan Sis")
-                    precip_colors.append("#94a3b8")
-                else:
-                    precip_types.append("Yağış Yok")
-                    precip_colors.append("rgba(0,0,0,0)")
-            elif is_convective_hail:
-                precip_types.append("⚡ Dolu / Süper Hücre")
-                precip_colors.append("#e91e63")
-            elif (wb_val <= 0.5) or (dist_elev is not None and t850_val <= -5.0 and frz_val <= (dist_elev + 250)):
-                precip_types.append("❄️ Kar (Örtü Yapıcı)" if soil_val <= 0.5 else "🌨️ Kar / Zemin Islak")
-                precip_colors.append("#90caf9")
-            elif wb_val <= 1.8 and t850_val <= -3.0:
-                precip_types.append("🌨️ Karla Karışık Yağmur")
-                precip_colors.append("#64b5f6")
-            else:
-                precip_types.append("💧 Sıvı Yağmur")
-                precip_colors.append("#0288d1")
-
+        ml_wd_sync = predict_location_hourly(
+            df,
+            lookup_loc_key,
+            exact_point_mode=False,
+        )
+        precip_types = ml_wd_sync["event_labels"]
+        precip_colors = ml_wd_sync["event_colors"]
+        sky_labels_day = ml_wd_sync["sky_labels"]
+        event_probs_day = ml_wd_sync["event_probabilities"]
         df["precip_type"] = pd.Series(precip_types, index=df.index)
-        is_snow_phase = df["precip_type"].str.contains("Kar", na=False).astype(int)
-        hail_potential = (df["precip_type"] == "⚡ Dolu / Süper Hücre").astype(int)
-        _cc_col = next((c for c in df.columns if "cloud_cover" in c), None)
-        _cc_vals = df[_cc_col].astype(float).fillna(50.0).values if _cc_col else np.full(len(df), 50.0)
-        frost_index = ((temp.values <= 1.5) & (_cc_vals <= 35.0) & (w_speed_series.values <= 14.0)).astype(float)
-        dew_depression = np.clip(temp.values - dew_point_series.values, 0.0, 25.0)
-        X_input = np.column_stack([
-            w_speed_series.values,
-            pressure_diff.values,
-            mountain_blockage.values,
-            gust_factor.values,
-            is_snow_phase.values,
-            hail_potential.values,
-            frost_index,
-            dew_depression,
-        ])[:, :len(weights)]
-        X_norm = (X_input - mean) / std
-        probabilities = sigmoid(np.dot(X_norm, weights) + bias) * 100.0
+        df["sky_label"] = pd.Series(sky_labels_day, index=df.index)
+        is_snow_phase = df["precip_type"].str.contains("Kar|Tipi", na=False).astype(int)
+        hail_potential = df["precip_type"].str.contains("Dolu|Gök Gürültülü", na=False).astype(int)
+        probabilities = np.asarray(ml_wd_sync["risk_pct"], dtype=float)
+        xai_contributions_day = ml_wd_sync["xai_contributions"]
+        xai_meta_day = ml_wd_sync["xai_feature_meta"]
     
 
     def detect_malatya_winter_front(df_hourly: pd.DataFrame, now_dt: datetime, district_name: str = "Malatya"):
@@ -4344,15 +3914,35 @@ else:
     # 🗂️ 3 ANA SEKME İLE SADELEŞTİRİLMİŞ MODÜLER YAPI
     # ==============================================================================
     tab_forecast, tab_radar_map, tab_ai_nwp = st.tabs([
-        "🌤️ Genel Bakış & 7 Günlük Tahmin",
+        "🌤️ Çok Vadeli Tahmin (0–3s • 7 Gün • 14 Gün)",
         "🛰️ Canlı Radar & Havza Haritası",
-        "🧠 Yapay Zekâ (XAI) & NWP Modelleri",
+        "🧠 Yapay Zekâ (XAI) & Atmosfer Katmanları",
     ])
-    
+
     # ------------------------------------------------------------------------------
-    # SEKME 1: 7 GÜNLÜK TIKLANABİLİR TAHMİN + 24 SAATLİK AKIŞ + SEKTÖREL REÇETELER
+    # SEKME 1: 0–3 SAAT KISA VADE + 7 GÜNLÜK ML TAHMİN + 8–14 GÜN OLASILIKSAL REJİM
     # ------------------------------------------------------------------------------
     with tab_forecast:
+        if mode == "Canlı Operasyonel" and st.session_state.current_date == today_date:
+            st.markdown("##### ⚡ Kısa Vade (Önümüzdeki 0–3 Saat) ML & Canlı Gözlem Sentezi")
+            sr_cols = st.columns(4)
+            for step_sr in range(4):
+                idx_sr = min(len(df) - 1, cur_idx + step_sr)
+                lbl_sr = "Şimdi" if step_sr == 0 else f"+{step_sr} Saat ({df['time'].iloc[idx_sr].strftime('%H:00')})"
+                ev_sr = precip_types[idx_sr] if precip_types[idx_sr] != "Yağış Yok" else sky_labels_day[idx_sr]
+                cl_sr = f"Alçak %{cloud_low_s.iloc[idx_sr]:.0f} / Top. %{cloud_cover.iloc[idx_sr]:.0f}"
+                with sr_cols[step_sr]:
+                    st.markdown(
+                        f"""
+                        <div style="background: rgba(30, 41, 59, 0.65); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px; padding: 9px 11px; margin-bottom: 10px; font-size: 0.81rem;">
+                            <div style="color: #38bdf8; font-weight: 700;">⏱️ {lbl_sr}</div>
+                            <div style="font-size: 1.08rem; font-weight: 800; color: #f8fafc; margin: 2px 0;">{temp.iloc[idx_sr]:.1f}°C • <span style="font-size:0.84rem; color:#ffb74d;">{gust_mean.iloc[idx_sr]:.0f} km/s</span></div>
+                            <div style="color: #e2e8f0;">{ev_sr}</div>
+                            <div style="color: #94a3b8; font-size: 0.74rem; margin-top: 2px;">Bulut: {cl_sr} • Risk: %{probabilities[idx_sr]:.0f}</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
         gunler_tr = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
     
         def get_accurate_weather_display(wmo_code, cloud, precip_val, temp_val, cape_val, is_day):
@@ -4404,38 +3994,20 @@ else:
                     api_hourly_precips[idx_night], api_hourly_temps[idx_night],
                     api_hourly_capes[idx_night], is_day=False
                 )
-                t_max_disp = f"{int(round(max(api_hourly_temps[s_h:e_h])))}°"
-                t_min_disp = f"{int(round(min(api_hourly_temps[s_h:e_h])))}°"
+                t_max_v = int(round(max(api_hourly_temps[s_h:e_h])))
+                t_min_v = int(round(min(api_hourly_temps[s_h:e_h])))
                 pop_max_v = int(max(api_hourly_pops[s_h:e_h]))
-                pop_badge = f"💧 %{pop_max_v}" if pop_max_v >= 15 else "☀️ Kuru"
-                pop_badge_color = "#38bdf8" if pop_max_v >= 15 else "#94a3b8"
             else:
-                df_fb_day = df_raw[df_raw["time"].dt.date == card_date]
-                fb_t_col = next((c for c in ("temperature_2m_ecmwf_ifs", "temperature_2m") if c in df_fb_day.columns), None)
-                fb_p_col = next((c for c in ("precipitation_ecmwf_ifs", "precipitation") if c in df_fb_day.columns), None)
-                fb_c_col = next((c for c in ("cloud_cover_ecmwf_ifs", "cloud_cover") if c in df_fb_day.columns), None)
-                if not df_fb_day.empty and fb_t_col is not None and df_fb_day[fb_t_col].notna().any():
-                    fb_temps = df_fb_day[fb_t_col].dropna().astype(float)
-                    fb_prec = df_fb_day[fb_p_col].fillna(0.0).astype(float) if fb_p_col else pd.Series(0.0, index=df_fb_day.index)
-                    fb_cld = float(df_fb_day[fb_c_col].fillna(30.0).mean()) if fb_c_col else 30.0
-                    day_icon, day_desc = get_accurate_weather_display(0, fb_cld, float(fb_prec.max()), float(fb_temps.max()), 0.0, is_day=True)
-                    night_icon, _ = get_accurate_weather_display(0, fb_cld, float(fb_prec.max()), float(fb_temps.min()), 0.0, is_day=False)
-                    t_max_disp = f"{int(round(float(fb_temps.max())))}°"
-                    t_min_disp = f"{int(round(float(fb_temps.min())))}°"
-                    has_fb_rain = float(fb_prec.sum()) >= 0.2
-                    pop_badge = f"💧 {fb_prec.sum():.1f} mm" if has_fb_rain else "☀️ Kuru"
-                    pop_badge_color = "#38bdf8" if has_fb_rain else "#94a3b8"
-                else:
-                    day_icon, day_desc, night_icon = "⚪", "Veri yok", "⚪"
-                    t_max_disp, t_min_disp = "—", "—"
-                    pop_badge = "Veri yok"
-                    pop_badge_color = "#64748b"
+                day_icon, day_desc, night_icon = "⚪", "Veri yok", "⚪"
+                t_max_v, t_min_v, pop_max_v = "—", "—", 0
     
             border_style = (
                 "border: 1.8px solid #38bdf8; background: rgba(56, 189, 248, 0.12); box-shadow: 0 4px 14px rgba(56, 189, 248, 0.15);"
                 if is_selected_card
                 else ""
             )
+            pop_badge = f"💧 %{pop_max_v}" if pop_max_v >= 15 else "☀️ Kuru"
+            pop_badge_color = "#38bdf8" if pop_max_v >= 15 else "#94a3b8"
     
             with summary_cols[d_idx]:
                 st.markdown(
@@ -4450,7 +4022,7 @@ else:
                         </div>
                         <div style="font-size: 0.70rem; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 5px;">{day_desc}</div>
                         <div style="font-size: 0.95rem; font-weight: 800;">
-                            <span style="color: #ffb74d;">{t_max_disp}</span> <span style="color: #64748b;">/</span> <span style="color: #64b5f6;">{t_min_disp}</span>
+                            <span style="color: #ffb74d;">{t_max_v}°</span> <span style="color: #64748b;">/</span> <span style="color: #64b5f6;">{t_min_v}°</span>
                         </div>
                         <div style="font-size: 0.70rem; font-weight: 700; color: {pop_badge_color}; margin-top: 4px;">{pop_badge}</div>
                     </div>
@@ -4725,6 +4297,43 @@ else:
             st.markdown(f'<div class="directive-card" style="border-left: 4px solid {santiye_border};"><strong style="color: #90caf9;">🏗️ Şantiye & Vinç</strong><div style="font-weight:700; color:{santiye_border}; font-size:0.85rem; margin:4px 0;">{santiye_status}</div><div style="font-size:0.82rem; color:#cbd5e1;">{santiye_recete}</div></div>', unsafe_allow_html=True)
         with d3:
             st.markdown(f'<div class="directive-card" style="border-left: 4px solid {loj_border};"><strong style="color: #a5d6a7;">🚛 Lojistik & Ulaşım</strong><div style="font-weight:700; color:{loj_border}; font-size:0.85rem; margin:4px 0;">{loj_status}</div><div style="font-size:0.82rem; color:#cbd5e1;">{loj_recete}</div></div>', unsafe_allow_html=True)
+
+        st.write("")
+        with st.expander("🔭 Uzun Vade (8–14. Günler) Olasılıksal Sinoptik Rejim & Risk Penceresi", expanded=False):
+            st.caption(
+                "Bilimsel şeffaflık ilkesi: 7 günün ötesinde atmosferin kaos sınırı nedeniyle tekil saatlik derece yerine "
+                "3 küresel modelin (ECMWF, GFS, ICON) 850 hPa ve yüzey dağılımından hesaplanan olasılıksal rejim bantları sunulur."
+            )
+            @st.cache_data(ttl=1800)
+            def _cached_14d_regime(lat_v: float, lon_v: float, loc_k: str, exact_m: bool, topo_json: str):
+                t_dict = json.loads(topo_json) if topo_json else None
+                return fetch_and_predict_extended_regime_14d(
+                    lat_v, lon_v, loc_k, exact_point_mode=exact_m, point_topo=t_dict
+                )
+
+            topo_serial = json.dumps(
+                {k: topo.get(k) for k in ("elev", "tpi", "southness", "karakaya_dist_km")},
+                ensure_ascii=False,
+            )
+            regime_days = _cached_14d_regime(float(dist_lat), float(dist_lon), lookup_loc_key, is_exact_gps_point, topo_serial)
+            if regime_days:
+                reg_rows = []
+                for rd in regime_days:
+                    reg_rows.append({
+                        "Tarih": f"{rd['date_str']} ({rd['weekday']})",
+                        "Baskın Sinoptik Rejim": rd["regime_title"],
+                        "Gündüz Maks. Bandı": rd["t_max_band"],
+                        "Gece Min. Bandı": rd["t_min_band"],
+                        "850 hPa Ort. (°C)": f"{rd['t850_mean']:+.1f}°C",
+                        "Yağış Olasılığı": f"%{rd['precip_prob_pct']}",
+                        "Kar Olasılığı": f"%{rd['snow_prob_pct']}",
+                        "Zirai Don / Ayaz": f"%{rd['frost_prob_pct']}",
+                        "Fırtına Koridoru": f"%{rd['storm_prob_pct']}",
+                        "Model Uzlaşısı": f"%{rd['consensus_pct']} (±{rd['model_spread_c']}°C)",
+                    })
+                st.dataframe(pd.DataFrame(reg_rows), use_container_width=True, hide_index=True)
+            else:
+                st.info("8–14. günler için çoklu model sinoptik rejim verisi şu an alınamadı.")
     
     # ------------------------------------------------------------------------------
     # SEKME 2: CANLI RADAR & TOPOGRAFİK HAVZA HARİTASI
@@ -5163,71 +4772,51 @@ else:
                 st.markdown(f'<div class="region-card"><strong style="color:#ef9a9a;">🌪️ Doğanşehir</strong><div style="font-size:0.75rem; color:#78909c;">Rakım: 1.245m</div><div style="font-size:0.85rem; margin-top:4px;">Pik: {dog_g:.1f} km/s<br>Min: {dog_t:.1f}°C</div><div style="font-size:0.75rem; font-weight:700; color:{dog_color}; margin-top:3px;">Boğaz Geçidi</div></div>', unsafe_allow_html=True)
     
     # ------------------------------------------------------------------------------
-    # SEKME 3: YAPAY ZEKÂ (XAI) & NWP MODEL KIYASLAMASI
+    # SEKME 3: YAPAY ZEKÂ (XAI), DİKEY ATMOSFER / BULUT KATMANLARI & NWP KIYASLAMASI
     # ------------------------------------------------------------------------------
     with tab_ai_nwp:
-        st.markdown("##### 🧠 Açıklanabilir Yapay Zekâ (XAI): Model Kararını Gerekçelendirme")
-        st.caption(f"Saat {selected_time_str} itibarıyla yapay zekânın kararını şekillendiren fiziksel unsurlar:")
-    
-        cur_xai_vec = X_norm[safe_sel_h]
-        feature_contributions = cur_xai_vec * weights
-    
-        raw_p_diff = float(pressure_diff.iloc[safe_sel_h])
-        raw_blk_pct = float(mountain_blockage.iloc[safe_sel_h]) * 100.0
-        raw_gf = float(gust_factor.iloc[safe_sel_h])
+        st.markdown("##### 🏔️ Dikey Atmosfer Sütunu, Bulut Katmanları & Hadise Olasılıkları")
+        st.caption(f"Saat {selected_time_str} itibarıyla yüzeyden 500 hPa (~5.500 m) seviyesine kadar tam atmosfer profili:")
 
-        feature_info = [
-            {
-                "name": f"Rüzgâr Taban Hızı ({sel_speed:.1f} km/s)",
-                "val": float(feature_contributions[0]),
-                "pos_desc": "Taban rüzgârı havza ortalamasının üzerinde; dinamik rüzgâr baskısı artıyor.",
-                "neg_desc": "Taban rüzgârı sakin; sürekli bir rüzgâr akışı bulunmuyor.",
-            },
-            {
-                "name": f"3 Saatlik Basınç Eğilimi ({raw_p_diff:+.1f} hPa)",
-                "val": float(feature_contributions[1]),
-                "pos_desc": "Basınç değişimi kuzeyli soğuk cephe/yüksek basınç geçişini işaret ediyor.",
-                "neg_desc": "Basınç değişimi modelde afet riskini artırıcı yönde değil.",
-            },
-            {
-                "name": f"Beydağları Orografik Etkisi (%{raw_blk_pct:.0f})",
-                "val": float(feature_contributions[2]),
-                "pos_desc": "Güneyli/Lodos akışı dağ hattında cephe yağışı ve orografik kaldırma üretiyor.",
-                "neg_desc": "Rüzgâr yönü orografik cephe tetiklemesi üretmiyor.",
-            },
-            {
-                "name": f"Hamle / Taban Oranı ({raw_gf:.2f}x)",
-                "val": float(feature_contributions[3]),
-                "pos_desc": "Rüzgâr profili türbülanslı veya durgun ayaz rejimine kayıyor.",
-                "neg_desc": "Rüzgâr esiş rejimi dengeli; ek afet baskısı oluşturmuyor.",
-            },
-            {
-                "name": "Kar & Donma Fazı",
-                "val": float(feature_contributions[4]),
-                "pos_desc": "Yağış kar fazında veya yaş termometre donma eşiğinin altında.",
-                "neg_desc": "Kar fazı aktif değil.",
-            },
-            {
-                "name": "Konvektif Dolu / Sağanak Potansiyeli",
-                "val": float(feature_contributions[5]),
-                "pos_desc": "Yüksek kararsızlık ve kuvvetli sağanak koşulları aktif.",
-                "neg_desc": "Konvektif dolu veya şiddetli oraj baskısı yok.",
-            },
-        ]
-        if len(feature_contributions) > 6:
+        sel_cl_low = float(cloud_low_s.iloc[safe_sel_h])
+        sel_cl_mid = float(cloud_mid_s.iloc[safe_sel_h])
+        sel_cl_high = float(cloud_high_s.iloc[safe_sel_h])
+        sel_t700 = float(t700_s.iloc[safe_sel_h])
+
+        vp1, vp2, vp3, vp4, vp5 = st.columns(5)
+        vp1.metric("Gökyüzü & Bulut", sky_labels_day[safe_sel_h], delta=f"Alçak %{sel_cl_low:.0f} | Orta %{sel_cl_mid:.0f} | Yük. %{sel_cl_high:.0f}", delta_color="off")
+        vp2.metric("2m / Islak Hazne", f"{sel_temp:.1f}°C / {sel_wb:.1f}°C", delta=f"Zemin (0cm): {sel_soil:.1f}°C", delta_color="off")
+        vp3.metric("850 / 700 hPa", f"{sel_t850:.1f}°C / {sel_t700:.1f}°C", delta=f"500 hPa: {sel_t500:.1f}°C", delta_color="off")
+        vp4.metric("Sınır Tabakası (BLH)", f"{sel_blh:.0f} m", delta=f"Donma Sev.: {sel_frz:.0f} m", delta_color="off")
+        vp5.metric("Seçili Saat Hadise", precip_types[safe_sel_h], delta=f"ML Risk: %{sel_risk:.1f}", delta_color="off")
+
+        ep_cols = st.columns(6)
+        for ep_c, (ep_lbl, ep_key) in zip(
+            ep_cols,
+            [
+                ("🧊 Don / Ayaz", "frost"),
+                ("❄️ Kar Fazı", "snow"),
+                ("💧 Yağmur", "rain"),
+                ("🌫️ Sis / Enverziyon", "fog"),
+                ("💨 Fırtına", "storm"),
+                ("⚡ Oraj / Dolu", "convective"),
+            ],
+        ):
+            ep_val = float(event_probs_day[ep_key][safe_sel_h])
+            ep_c.metric(ep_lbl, f"%{ep_val:.0f}")
+
+        st.markdown("---")
+        st.markdown(f"##### 🧠 Açıklanabilir Yapay Zekâ (XAI): {len(xai_meta_day)} Fiziksel Özelliğin Tam Karar Analizi")
+        st.caption(f"Saat {selected_time_str} itibarıyla modelin tüm özniteliklerinin risk skoruna gerçek matematiksel katkısı:")
+
+        feature_contributions = xai_contributions_day[safe_sel_h]
+        feature_info = []
+        for idx_f, meta_f in enumerate(xai_meta_day):
             feature_info.append({
-                "name": f"Zirai Don & Radyasyon Ayazı ({sel_temp:.1f}°C, Bulut %{sel_cloud:.0f})",
-                "val": float(feature_contributions[6]),
-                "pos_desc": "Açık gökyüzü, düşük rüzgâr ve 1.5°C altı sıcaklık nedeniyle güçlü radyasyonel don baskısı aktif.",
-                "neg_desc": "Radyasyonel zirai don koşulu aktif değil.",
-            })
-        if len(feature_contributions) > 7:
-            raw_dew_dep = float(dew_depression[safe_sel_h])
-            feature_info.append({
-                "name": f"Çiy Noktası Açığı ({raw_dew_dep:.1f}°C)",
-                "val": float(feature_contributions[7]),
-                "pos_desc": "Hava doygunluğa yakın; nem birikimi yağış, sis veya kırağı oluşumunu destekliyor.",
-                "neg_desc": "Alt atmosfer katmanı kuru; virga/buharlaşma etkisi yağış ve sis riskini sönümlüyor.",
+                "name": meta_f["title"],
+                "val": float(feature_contributions[idx_f]),
+                "pos_desc": meta_f["pos_desc"],
+                "neg_desc": meta_f["neg_desc"],
             })
     
         shields = sorted([f for f in feature_info if f["val"] < 0], key=lambda x: x["val"])
@@ -5367,16 +4956,16 @@ else:
         with st.expander("📋 Saatlik Detaylı Meteorolojik Parametreler"):
             display_df = pd.DataFrame({
                 "Saat": df["time"].dt.strftime("%H:00"),
-                "ECMWF": ecmwf.round(1),
-                "GFS": gfs.round(1),
-                "ICON": icon_gusts.round(1),
-                "Ortalama": gust_mean.round(1),
-                "Sıcaklık": temp.round(1),
-                "Çiy Noktası": dew_point_series.round(1),
-                "CAPE": cape_series.round(0).astype(int),
+                "ML Sıcaklık (°C)": temp.round(1),
+                "Islak Hazne (°C)": wet_bulb_s.round(1),
+                "850 hPa (°C)": t850_s.round(1),
+                "Alçak/Orta/Yük. Bulut (%)": [f"{int(l)}/{int(m)}/{int(h)}" for l, m, h in zip(cloud_low_s, cloud_mid_s, cloud_high_s)],
+                "Gökyüzü": df["sky_label"],
+                "ML Rüzgâr / Hamle": [f"{w:.1f} / {g:.1f}" for w, g in zip(w_speed_series, gust_mean)],
+                "ECMWF/GFS/ICON Hamle": [f"{e:.0f}/{gf:.0f}/{ic:.0f}" for e, gf, ic in zip(ecmwf, gfs, icon_gusts)],
                 "Yağış (mm)": precip.round(1),
                 "Hadise": df["precip_type"],
-                "ML Riski (%)": probabilities.round(1),
+                "ML Risk (%)": np.round(probabilities, 1),
             })
             st.dataframe(display_df, use_container_width=True)
 
@@ -5388,74 +4977,95 @@ else:
             else:
                 st.caption("Henüz kayıt bulunmuyor.")
 
-        with st.expander("🗳️ Kullanıcı Geri Bildirimleri (Gerçek Gözlem Arşivi)"):
-            fb_records = []
-            seen_fb_keys = set()
-            fb_jsonl_path = "data/user_feedback.jsonl"
+        with st.expander("🗳️ Kullanıcı Geri Bildirimleri (Kalıcı GitHub JSONL + Yerel Arşiv)"):
+                @st.cache_data(ttl=60)
+                def _load_all_user_feedback() -> pd.DataFrame:
+                    import base64 as _b64
 
-            def _ingest_jsonl_lines(raw_text: str):
-                for raw_ln in raw_text.splitlines():
-                    ln = raw_ln.strip()
-                    if not ln:
-                        continue
+                    records: list[dict] = []
+                    seen_keys: set[str] = set()
+
+                    def _add_rec(rec: dict):
+                        if not isinstance(rec, dict):
+                            return
+                        ts_v = str(rec.get("submitted_at") or rec.get("submitted_at_utc") or "")
+                        loc_v = str(rec.get("location_display_name") or rec.get("location_key") or "")
+                        ev_v = str(rec.get("reported_event") or "")
+                        dedup = f"{ts_v}|{loc_v}|{ev_v}"
+                        if dedup in seen_keys:
+                            return
+                        seen_keys.add(dedup)
+                        records.append({
+                            "Zaman (TSİ)": ts_v,
+                            "Konum": loc_v,
+                            "Bildirilen Hadise": ev_v,
+                            "Model Tahmini": rec.get("model_predicted_event"),
+                            "Model Riski (%)": rec.get("model_predicted_risk_pct"),
+                            "Enlem": rec.get("lat"),
+                            "Boylam": rec.get("lon"),
+                        })
+
+                    local_jsonl = os.path.join("data", "user_feedback.jsonl")
+                    if os.path.exists(local_jsonl):
+                        try:
+                            with open(local_jsonl, "r", encoding="utf-8") as fh:
+                                for line in fh:
+                                    line = line.strip()
+                                    if line:
+                                        _add_rec(json.loads(line))
+                        except Exception:
+                            pass
+
+                    # GitHub API üzerinden en güncel `data/user_feedback.jsonl` içeriğini oku
                     try:
-                        obj = json.loads(ln)
-                        if isinstance(obj, dict):
-                            dedup_k = (obj.get("submitted_at"), obj.get("location_key"), obj.get("reported_event"))
-                            if dedup_k not in seen_fb_keys:
-                                seen_fb_keys.add(dedup_k)
-                                fb_records.append(obj)
+                        gh_headers = {"Accept": "application/vnd.github+json"}
+                        try:
+                            gh_tok = st.secrets.get("GITHUB_TOKEN", None)
+                            if gh_tok:
+                                gh_headers["Authorization"] = f"Bearer {gh_tok}"
+                        except Exception:
+                            pass
+                        gh_resp = requests.get(
+                            "https://api.github.com/repos/ozirmakahmet/metacast-malatya/contents/data/user_feedback.jsonl",
+                            headers=gh_headers,
+                            timeout=6,
+                        )
+                        if gh_resp.status_code == 200:
+                            raw_txt = _b64.b64decode(gh_resp.json()["content"]).decode("utf-8")
+                            for line in raw_txt.splitlines():
+                                line = line.strip()
+                                if line:
+                                    _add_rec(json.loads(line))
                     except Exception:
-                        continue
+                        pass
 
-            if os.path.exists(fb_jsonl_path):
-                try:
-                    with open(fb_jsonl_path, "r", encoding="utf-8") as f_fb:
-                        _ingest_jsonl_lines(f_fb.read())
-                except Exception:
-                    pass
+                    # Geriye dönük eski SQLite geri bildirim kayıtları varsa onları da kaybetme
+                    if os.path.exists("data/metacast_logs.db"):
+                        try:
+                            fb_conn = sqlite3.connect("data/metacast_logs.db")
+                            old_df = pd.read_sql_query(
+                                "SELECT * FROM user_feedback_events ORDER BY id DESC LIMIT 200",
+                                fb_conn,
+                            )
+                            fb_conn.close()
+                            for _, orow in old_df.iterrows():
+                                _add_rec(orow.to_dict())
+                        except Exception:
+                            pass
 
-            try:
-                import base64 as _b64_view
+                    if not records:
+                        return pd.DataFrame()
+                    df_fb = pd.DataFrame(records)
+                    return df_fb.sort_values("Zaman (TSİ)", ascending=False).reset_index(drop=True)
 
-                try:
-                    _gh_tok = st.secrets.get("GITHUB_TOKEN", None)
-                except Exception:
-                    _gh_tok = None
-                _gh_headers = {"Accept": "application/vnd.github+json"}
-                if _gh_tok:
-                    _gh_headers["Authorization"] = f"Bearer {_gh_tok}"
-                _gh_resp = requests.get(
-                    "https://api.github.com/repos/ozirmakahmet/metacast-malatya/contents/data/user_feedback.jsonl",
-                    headers=_gh_headers,
-                    timeout=6,
-                )
-                if _gh_resp.status_code == 200:
-                    _gh_content = _b64_view.b64decode(_gh_resp.json().get("content", "")).decode("utf-8")
-                    _ingest_jsonl_lines(_gh_content)
-            except Exception:
-                pass
-
-            if fb_records:
-                feedback_df = pd.DataFrame(fb_records[::-1])
-            else:
-                try:
-                    fb_conn_view = sqlite3.connect("data/metacast_logs.db")
-                    feedback_df = pd.read_sql_query(
-                        "SELECT * FROM user_feedback_events ORDER BY id DESC LIMIT 200",
-                        fb_conn_view,
+                feedback_df = _load_all_user_feedback()
+                if not feedback_df.empty:
+                    st.dataframe(feedback_df, use_container_width=True, hide_index=True)
+                    st.download_button(
+                        "📥 Geri Bildirimleri İndir (CSV)",
+                        data=feedback_df.to_csv(index=False).encode("utf-8"),
+                        file_name="user_feedback_events.csv",
+                        mime="text/csv",
                     )
-                    fb_conn_view.close()
-                except Exception:
-                    feedback_df = pd.DataFrame()
-
-            if not feedback_df.empty:
-                st.dataframe(feedback_df, use_container_width=True, hide_index=True)
-                st.download_button(
-                    "📥 Geri Bildirimleri İndir (CSV)",
-                    data=feedback_df.to_csv(index=False).encode("utf-8"),
-                    file_name="user_feedback_events.csv",
-                    mime="text/csv",
-                )
-            else:
-                st.caption("Henüz kullanıcı geri bildirimi bulunmuyor.")
+                else:
+                    st.caption("Henüz kayıtlı kullanıcı geri bildirimi bulunmuyor (`data/user_feedback.jsonl`).")

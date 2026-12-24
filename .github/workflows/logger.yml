@@ -23,7 +23,7 @@ jobs:
 
       - name: Bağımlılıkları Yükle
         run: |
-          pip install requests pandas numpy
+          pip install requests pandas numpy scikit-learn
 
       - name: Saatlik Ölçümü Al ve Veritabanına Yaz
         run: |
@@ -31,7 +31,7 @@ jobs:
 
       - name: Model Ağırlıklarını ve 2024 Doğrulamasını Güncelle (v5)
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%H)" = "00" ] || ! grep -q "Winter-Weighted Malatya Basin v5 (Per-Location Calibrated)" models/metacast_weights.json 2>/dev/null; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%H)" = "00" ] || ! grep -q "Multi-Layer ML v6" models/metacast_weights.json 2>/dev/null; then
             python src/train.py
           else
             echo "v5 modeli güncel; günlük kalibrasyon saati (00:00 UTC) bekleniyor."
