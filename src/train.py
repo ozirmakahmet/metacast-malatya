@@ -763,12 +763,85 @@ def retrain_location_hazard(location: LocationConfig, lead_hours: int = 3) -> st
 # ==============================================================================
 # BÖLÜM 2: SAYISAL MOS REGRESYON MODELLERİ (HISTORICAL FORECAST API + GERÇEK GÖZLEM)
 # ==============================================================================
-def collect_ground_truth_hourly(location: LocationConfig) -> pd.DataFrame:
-    """Konumun veritabanındaki tüm gerçek saatlik sıcaklık/rüzgâr/hamle gözlemlerini birleştirir."""
-    if not os.path.exists(DB_PATH):
+def fetch_iem_metar_archive_erhac(days_back: int = 730) -> pd.DataFrame:
+    """Erhaç (LTAT) için Iowa State Mesonet (IEM) resmi saatlik METAR arşivini çeker (son 2 yıl, 4 mevsim dengeli)."""
+    end_dt = datetime.now(TR_TZ)
+    start_dt = end_dt - timedelta(days=days_back)
+    url = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
+    params = {
+        "station": "LTAT",
+        "data": ["tmpc", "sknt", "gust", "wxcodes"],
+        "year1": start_dt.year,
+        "month1": start_dt.month,
+        "day1": start_dt.day,
+        "year2": end_dt.year,
+        "month2": end_dt.month,
+        "day2": end_dt.day,
+        "tz": "Etc/UTC",
+        "format": "onlycomma",
+        "latlon": "no",
+        "elev": "no",
+        "missing": "M",
+        "trace": "T",
+        "direct": "no",
+        "report_type": "3",
+    }
+    try:
+        resp = requests.get(url, params=params, timeout=60)
+        resp.raise_for_status()
+        lines = [ln for ln in resp.text.splitlines() if ln and not ln.startswith("#")]
+        if len(lines) < 20:
+            return pd.DataFrame()
+        import io
+        df_raw = pd.read_csv(io.StringIO("\n".join(lines)), na_values=["M", "T", ""])
+        if "valid" not in df_raw.columns:
+            return pd.DataFrame()
+        ts_utc = pd.to_datetime(df_raw["valid"], utc=True, errors="coerce")
+        valid_mask = ts_utc.notna()
+        df_raw = df_raw.loc[valid_mask].copy()
+        ts_tr = ts_utc.loc[valid_mask].dt.tz_convert(TR_TZ).dt.tz_localize(None).dt.floor("h")
+
+        def _parse_wx_phase(wx: Any) -> str | None:
+            if pd.isna(wx):
+                return None
+            tok = str(wx).upper()
+            if "RASN" in tok or "SNRA" in tok or "PL" in tok or "SG" in tok or "GS" in tok:
+                return "sleet"
+            if "SN" in tok:
+                return "snow"
+            if "RA" in tok or "DZ" in tok:
+                return "rain"
+            return None
+
+        tmpc = pd.to_numeric(df_raw.get("tmpc"), errors="coerce")
+        sknt = pd.to_numeric(df_raw.get("sknt"), errors="coerce")
+        gust = pd.to_numeric(df_raw.get("gust"), errors="coerce")
+        phase = df_raw.get("wxcodes", pd.Series([None] * len(df_raw))).apply(_parse_wx_phase)
+
+        out = pd.DataFrame({
+            "time": ts_tr.values,
+            "obs_temp_c": tmpc.values,
+            "obs_wind_kmh": (sknt * 1.852).values,
+            "obs_gust_kmh": (gust * 1.852).values,
+            "obs_phase": phase.values,
+        })
+        out = out.dropna(subset=["obs_temp_c", "obs_wind_kmh", "obs_gust_kmh", "obs_phase"], how="all")
+        print(f"[IEM METAR] LTAT (Erhaç): {len(out)} saatlik resmi arşiv gözlemi alındı ({start_dt.strftime('%Y-%m-%d')} -> {end_dt.strftime('%Y-%m-%d')}).")
+        return out
+    except Exception as err:
+        print(f"[IEM METAR] LTAT arşivi çekilemedi (yerel DB ile devam): {err}")
         return pd.DataFrame()
 
+
+def collect_ground_truth_hourly(location: LocationConfig) -> pd.DataFrame:
+    """Konumun veritabanındaki tüm gerçek saatlik sıcaklık/rüzgâr/hamle gözlemlerini birleştirir."""
     rows: list[dict[str, Any]] = []
+    iem_df = fetch_iem_metar_archive_erhac(days_back=730) if location.key == "erhac" else pd.DataFrame()
+
+    if not os.path.exists(DB_PATH):
+        if not iem_df.empty:
+            return iem_df.sort_values("time").groupby("time", as_index=False).last().reset_index(drop=True)
+        return pd.DataFrame()
     conn = sqlite3.connect(DB_PATH)
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -840,60 +913,89 @@ def collect_ground_truth_hourly(location: LocationConfig) -> pd.DataFrame:
     finally:
         conn.close()
 
-    if not rows:
+    if not rows and iem_df.empty:
         return pd.DataFrame()
 
-    df_obs = pd.DataFrame(rows).sort_values("time")
+    parts: list[pd.DataFrame] = []
+    if not iem_df.empty:
+        parts.append(iem_df)
+    if rows:
+        db_df = pd.DataFrame(rows)
+        if "obs_phase" not in db_df.columns:
+            db_df["obs_phase"] = None
+        parts.append(db_df)
+
+    df_obs = pd.concat(parts, ignore_index=True).sort_values("time")
     df_obs = df_obs.groupby("time", as_index=False).last()
     return df_obs.reset_index(drop=True)
 
 
 def fetch_historical_nwp_for_window(location: LocationConfig, start_date: str, end_date: str) -> pd.DataFrame | None:
-    """Open-Meteo Historical Forecast API üzerinden geçmiş gerçek ECMWF+GFS+ICON tahminlerini çeker."""
+    """Open-Meteo Historical Forecast API üzerinden geçmiş gerçek ECMWF+GFS+ICON tahminlerini (180 günlük parçalarla) çeker."""
     url = "https://historical-forecast-api.open-meteo.com/v1/forecast"
-    params = {
-        "latitude": location.lat,
-        "longitude": location.lon,
-        "start_date": start_date,
-        "end_date": end_date,
-        "hourly": [
-            "temperature_2m",
-            "dew_point_2m",
-            "relative_humidity_2m",
-            "surface_pressure",
-            "wind_speed_10m",
-            "wind_gusts_10m",
-            "wind_direction_10m",
-            "precipitation",
-            "cloud_cover",
-            "cloud_cover_low",
-            "cloud_cover_mid",
-            "cloud_cover_high",
-            "temperature_850hPa",
-            "wind_speed_850hPa",
-            "boundary_layer_height",
-        ],
-        "models": ["ecmwf_ifs", "gfs_seamless", "icon_seamless"],
-        "timezone": "Europe/Istanbul",
-    }
-    for attempt in range(3):
-        try:
-            resp = requests.get(url, params=params, timeout=45)
-            if resp.status_code == 429:
-                time.sleep(15 * (attempt + 1))
-                continue
-            resp.raise_for_status()
-            hourly = resp.json().get("hourly", {})
-            if not hourly or not hourly.get("time"):
-                return None
-            df = pd.DataFrame(hourly)
-            df["time"] = pd.to_datetime(df["time"])
-            return df
-        except Exception as err:
-            if attempt == 2:
-                print(f"[MOS NWP] {location.display_name} geçmiş NWP çekilemedi: {err}")
-            time.sleep(4)
-    return None
+    start_dt = pd.to_datetime(start_date)
+    end_dt = pd.to_datetime(end_date)
+    if pd.isna(start_dt) or pd.isna(end_dt) or start_dt > end_dt:
+        return None
+
+    chunks: list[pd.DataFrame] = []
+    cur_start = start_dt
+    while cur_start <= end_dt:
+        cur_end = min(end_dt, cur_start + timedelta(days=179))
+        params = {
+            "latitude": location.lat,
+            "longitude": location.lon,
+            "start_date": cur_start.strftime("%Y-%m-%d"),
+            "end_date": cur_end.strftime("%Y-%m-%d"),
+            "hourly": [
+                "temperature_2m",
+                "dew_point_2m",
+                "relative_humidity_2m",
+                "surface_pressure",
+                "wind_speed_10m",
+                "wind_gusts_10m",
+                "wind_direction_10m",
+                "precipitation",
+                "cloud_cover",
+                "cloud_cover_low",
+                "cloud_cover_mid",
+                "cloud_cover_high",
+                "temperature_850hPa",
+                "wind_speed_850hPa",
+                "boundary_layer_height",
+                "freezing_level_height",
+            ],
+            "models": ["ecmwf_ifs", "gfs_seamless", "icon_seamless"],
+            "timezone": "Europe/Istanbul",
+        }
+        chunk_df = None
+        for attempt in range(3):
+            try:
+                resp = requests.get(url, params=params, timeout=60)
+                if resp.status_code == 429:
+                    time.sleep(15 * (attempt + 1))
+                    continue
+                resp.raise_for_status()
+                hourly = resp.json().get("hourly", {})
+                if not hourly or not hourly.get("time"):
+                    break
+                chunk_df = pd.DataFrame(hourly)
+                chunk_df["time"] = pd.to_datetime(chunk_df["time"])
+                break
+            except Exception as err:
+                if attempt == 2:
+                    print(f"[MOS NWP] {location.display_name} geçmiş NWP ({cur_start.strftime('%Y-%m-%d')}) çekilemedi: {err}")
+                time.sleep(4)
+        if chunk_df is not None and not chunk_df.empty:
+            chunks.append(chunk_df)
+        cur_start = cur_end + timedelta(days=1)
+        if cur_start <= end_dt:
+            time.sleep(3)
+
+    if not chunks:
+        return None
+    df_all = pd.concat(chunks, ignore_index=True).drop_duplicates(subset=["time"]).sort_values("time").reset_index(drop=True)
+    return df_all
 
 
 def _fit_best_residual_regressor(
@@ -926,7 +1028,14 @@ def _fit_best_residual_regressor(
     ec_mae = float(np.mean(np.abs(ec_va - y_va_true)))
     ref_mae = min(nwp_mae, ec_mae)
 
-    # Aday 1: L2-düzenlileştirilmiş RidgeCV
+    # Yumuşak yakın dönem ağırlıklandırması (yarı ömür 45 gün, taban 0.45):
+    # Yalnızca kör testte ağırlıksız adayı geçerse seçilir; yanlılık riski sıfırdır.
+    idx_age_tr = np.maximum(0.0, (split_idx - 1 - np.arange(split_idx, dtype=float)) / 24.0)
+    sw_tr = 0.45 + 0.55 * np.exp(-idx_age_tr / 45.0)
+    idx_age_all = np.maximum(0.0, (n - 1 - np.arange(n, dtype=float)) / 24.0)
+    sw_all = 0.45 + 0.55 * np.exp(-idx_age_all / 45.0)
+
+    # Aday 1a: Ağırlıksız RidgeCV
     mean_tr = X_tr.mean(axis=0)
     std_tr = X_tr.std(axis=0) + 1e-6
     X_tr_n = (X_tr - mean_tr) / std_tr
@@ -938,14 +1047,25 @@ def _fit_best_residual_regressor(
     mae_ridge = float(np.mean(np.abs(pred_va_ridge - y_va_true)))
 
     best_type = "ridge"
+    best_weighted = False
     best_mae = mae_ridge
 
-    # Aday 2: Sığ GBRT (yalnızca >= 220 saat veri biriktiğinde aşırı uyumu önlemek için açılır)
+    # Aday 1b: Yakın dönem ağırlıklı RidgeCV
+    ridge_w = RidgeCV(alphas=np.logspace(-1, 3.5, 20))
+    ridge_w.fit(X_tr_n, r_tr, sample_weight=sw_tr)
+    pred_va_ridge_w = ec_va + np.clip(ridge_w.predict(X_va_n), -clip_abs, clip_abs)
+    mae_ridge_w = float(np.mean(np.abs(pred_va_ridge_w - y_va_true)))
+    if mae_ridge_w < best_mae - 0.005:
+        best_type = "ridge"
+        best_weighted = True
+        best_mae = mae_ridge_w
+
+    # Aday 2a & 2b: Sığ GBRT (yalnızca >= 220 saat veri biriktiğinde aşırı uyumu önlemek için açılır)
     mae_gbrt = None
     if n >= 220:
         gbrt = GradientBoostingRegressor(
             loss="huber",
-            n_estimators=50,
+            n_estimators=55,
             learning_rate=0.065,
             max_depth=2,
             min_samples_leaf=18,
@@ -957,7 +1077,26 @@ def _fit_best_residual_regressor(
         mae_gbrt = float(np.mean(np.abs(pred_va_gbrt - y_va_true)))
         if mae_gbrt < best_mae - 0.01:
             best_type = "gbrt"
+            best_weighted = False
             best_mae = mae_gbrt
+
+        gbrt_w = GradientBoostingRegressor(
+            loss="huber",
+            n_estimators=55,
+            learning_rate=0.065,
+            max_depth=2,
+            min_samples_leaf=18,
+            subsample=0.8,
+            random_state=42,
+        )
+        gbrt_w.fit(X_tr, r_tr, sample_weight=sw_tr)
+        pred_va_gbrt_w = ec_va + np.clip(gbrt_w.predict(X_va), -clip_abs, clip_abs)
+        mae_gbrt_w = float(np.mean(np.abs(pred_va_gbrt_w - y_va_true)))
+        if mae_gbrt_w < best_mae - 0.01:
+            best_type = "gbrt"
+            best_weighted = True
+            best_mae = mae_gbrt_w
+            mae_gbrt = mae_gbrt_w
 
     metrics_out = {
         "samples": int(n),
@@ -966,7 +1105,7 @@ def _fit_best_residual_regressor(
         "nwp_blend_val_mae": round(nwp_mae, 3),
         "ml_val_mae": round(best_mae, 3),
         "mean_raw_bias": round(float(np.mean(y_ecmwf - y_obs)), 3),
-        "selected_arch": best_type,
+        "selected_arch": f"{best_type}{'_recency' if best_weighted else ''}",
     }
     if mae_gbrt is not None:
         metrics_out["gbrt_val_mae"] = round(mae_gbrt, 3)
@@ -982,18 +1121,22 @@ def _fit_best_residual_regressor(
     if best_type == "gbrt":
         gbrt_full = GradientBoostingRegressor(
             loss="huber",
-            n_estimators=55,
+            n_estimators=60,
             learning_rate=0.065,
             max_depth=2,
             min_samples_leaf=18,
             subsample=0.8,
             random_state=42,
         )
-        gbrt_full.fit(X, residuals)
+        if best_weighted:
+            gbrt_full.fit(X, residuals, sample_weight=sw_all)
+        else:
+            gbrt_full.fit(X, residuals)
         init_val = float(gbrt_full.init_.constant_.flat[0]) if hasattr(gbrt_full.init_, "constant_") else float(np.median(residuals))
         spec = {
             "active": True,
             "model_type": "gbrt",
+            "recency_weighted": best_weighted,
             "n_features": int(X.shape[1]),
             "feature_names": feature_names,
             "init_value": round(init_val, 6),
@@ -1006,10 +1149,14 @@ def _fit_best_residual_regressor(
         std_all = X.std(axis=0) + 1e-6
         X_all_n = (X - mean_all) / std_all
         ridge_full = RidgeCV(alphas=np.logspace(-1, 3.5, 20))
-        ridge_full.fit(X_all_n, residuals)
+        if best_weighted:
+            ridge_full.fit(X_all_n, residuals, sample_weight=sw_all)
+        else:
+            ridge_full.fit(X_all_n, residuals)
         spec = {
             "active": True,
             "model_type": "ridge",
+            "recency_weighted": best_weighted,
             "n_features": int(X.shape[1]),
             "feature_names": feature_names,
             "alpha": round(float(ridge_full.alpha_), 4),
@@ -1137,11 +1284,94 @@ def train_numerical_mos_for_location(location: LocationConfig) -> tuple[str, pd.
     merged["effective_ir_cloud"] = atm["effective_ir_cloud"]
     merged["is_night"] = atm["is_night"]
     merged["inversion_strength"] = atm["inversion_strength"]
+
+    # 4. Erhaç (LTAT) Resmi METAR Yağış Fazı ML Sınıflandırıcısı (Yağmur / KKY / Kar)
+    phase_note = ""
+    if location.key == "erhac" and "obs_phase" in merged.columns and HAS_SKLEARN:
+        try:
+            phase_msg = train_erhac_phase_classifier(merged, atm)
+            if phase_msg:
+                phase_note = f" | {phase_msg}"
+        except Exception as ph_err:
+            phase_note = f" | Faz ML HATA: {ph_err}"
+
     return (
         f"{location.display_name} MOS: T_aktif={t_spec.get('active')} ({int(np.sum(mask_t))}s, "
-        f"MAE={t_metrics.get('ml_val_mae', '-')}) | G_aktif={g_spec.get('active')} ({int(np.sum(mask_g))}s)",
+        f"MAE={t_metrics.get('ml_val_mae', '-')}) | G_aktif={g_spec.get('active')} ({int(np.sum(mask_g))}s){phase_note}",
         merged,
     )
+
+
+def train_erhac_phase_classifier(merged: pd.DataFrame, atm: dict[str, np.ndarray]) -> str:
+    """Erhaç resmi METAR wxcodes (SN/RASN/RA) kayıtlarından Kar/KKY/Yağmur ML sınıflandırıcısı eğitir."""
+    from sklearn.linear_model import LogisticRegression
+
+    phase_map = {"rain": 0, "sleet": 1, "snow": 2}
+    y_raw = merged["obs_phase"].map(phase_map)
+    mask = y_raw.notna().to_numpy()
+    n_ph = int(np.sum(mask))
+    out_path = os.path.join(MODELS_DIR, "phase_erhac.json")
+
+    if n_ph < 40:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump({"active": False, "samples": n_ph, "reason": "insufficient_phase_samples"}, f, indent=2)
+        return f"Faz ML: veri birikiyor ({n_ph}/40)"
+
+    X_ph = np.column_stack([
+        atm["ec_t"],
+        atm["wet_bulb_c"],
+        atm["stull_wb"],
+        atm["t850"],
+        atm["frz_level"] / 1000.0,
+        atm["rh_pct"] / 100.0,
+        atm["blh"] / 1000.0,
+        atm["dew_depression"],
+    ])[mask]
+    y_ph = y_raw.loc[mask].to_numpy(dtype=int)
+
+    unique_cls = sorted(set(y_ph.tolist()))
+    if 0 not in unique_cls or 2 not in unique_cls:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump({"active": False, "samples": n_ph, "reason": "missing_rain_or_snow_class"}, f, indent=2)
+        return f"Faz ML: eksik sınıf ({unique_cls})"
+
+    split = int(n_ph * 0.80)
+    X_tr, y_tr = X_ph[:split], y_ph[:split]
+    X_va, y_va = X_ph[split:], y_ph[split:]
+    if len(set(y_tr.tolist())) < 2 or len(y_va) < 8:
+        return "Faz ML: yetersiz kör test"
+
+    mean_tr = X_tr.mean(axis=0)
+    std_tr = X_tr.std(axis=0) + 1e-6
+    clf = LogisticRegression(C=0.5, max_iter=500, class_weight="balanced")
+    clf.fit((X_tr - mean_tr) / std_tr, y_tr)
+    val_acc = float(np.mean(clf.predict((X_va - mean_tr) / std_tr) == y_va))
+
+    if val_acc < 0.72:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump({"active": False, "samples": n_ph, "val_accuracy": round(val_acc, 3), "reason": "accuracy_gate"}, f, indent=2)
+        return f"Faz ML: kör test %{val_acc * 100:.1f} (<%72)"
+
+    mean_all = X_ph.mean(axis=0)
+    std_all = X_ph.std(axis=0) + 1e-6
+    clf_full = LogisticRegression(C=0.5, max_iter=500, class_weight="balanced")
+    clf_full.fit((X_ph - mean_all) / std_all, y_ph)
+
+    payload = {
+        "active": True,
+        "updated_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M"),
+        "samples": n_ph,
+        "val_accuracy": round(val_acc, 4),
+        "classes": [int(c) for c in clf_full.classes_.tolist()],
+        "feature_names": ["ec_t", "wet_bulb_c", "stull_wb", "t850", "frz_km", "rh_norm", "blh_km", "dew_depression"],
+        "mean": np.round(mean_all, 6).tolist(),
+        "std": np.round(std_all, 6).tolist(),
+        "coef": np.round(clf_full.coef_, 6).tolist(),
+        "intercept": np.round(clf_full.intercept_, 6).tolist(),
+    }
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    return f"Faz ML AKTİF ({n_ph} yağış saati, kör test %{val_acc * 100:.1f})"
 
 
 # ==============================================================================

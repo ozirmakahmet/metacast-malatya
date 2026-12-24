@@ -778,6 +778,7 @@ def classify_comprehensive_events(
     gust_kmh: np.ndarray,
     precip_mm: np.ndarray,
     elev_m: float | None,
+    location_key: str | None = None,
 ) -> tuple[list[str], list[str], list[str], dict[str, np.ndarray]]:
     """Yüzey + 850/700/500 hPa + alçak/orta/yüksek bulut + BLH profiliyle tüm meteorolojik hadiseleri sınıflandırır."""
     n = len(temp_c)
@@ -785,6 +786,40 @@ def classify_comprehensive_events(
     wb = np.minimum(atm["wet_bulb_c"], compute_stull_wet_bulb(temp_c, atm["rh_pct"]))
     dew_dep = np.maximum(0.0, temp_c - atm["dew_c"])
     lapse_850_500 = atm["t850"] - atm["t500"]
+
+    # Erhaç resmi METAR verisiyle eğitilmiş ML Faz Sınıflandırıcısı (yalnızca Erhaç için aktif)
+    phase_ml_probs: dict[int, np.ndarray] | None = None
+    if location_key == "erhac":
+        ph_model = _load_json_if_exists(os.path.join(MODELS_DIR, "phase_erhac.json"))
+        if ph_model and ph_model.get("active", False) and ph_model.get("coef"):
+            try:
+                X_ph = np.column_stack([
+                    temp_c,
+                    atm["wet_bulb_c"],
+                    compute_stull_wet_bulb(temp_c, atm["rh_pct"]),
+                    atm["t850"],
+                    atm["frz_level"] / 1000.0,
+                    atm["rh_pct"] / 100.0,
+                    atm["blh"] / 1000.0,
+                    dew_dep,
+                ])
+                ph_mean = np.asarray(ph_model["mean"], dtype=float)
+                ph_std = np.maximum(np.asarray(ph_model["std"], dtype=float), 1e-6)
+                ph_coef = np.asarray(ph_model["coef"], dtype=float)
+                ph_int = np.asarray(ph_model["intercept"], dtype=float)
+                ph_cls = [int(c) for c in ph_model.get("classes", [])]
+                X_ph_n = (X_ph - ph_mean) / ph_std
+                if len(ph_cls) == 2 and ph_coef.shape[0] == 1:
+                    p1 = np.asarray(sigmoid(X_ph_n @ ph_coef[0] + ph_int[0]), dtype=float)
+                    phase_ml_probs = {ph_cls[0]: 1.0 - p1, ph_cls[1]: p1}
+                elif ph_coef.shape[0] == len(ph_cls):
+                    logits = X_ph_n @ ph_coef.T + ph_int
+                    logits = logits - np.max(logits, axis=1, keepdims=True)
+                    exps = np.exp(np.clip(logits, -25.0, 25.0))
+                    probs_m = exps / np.maximum(np.sum(exps, axis=1, keepdims=True), 1e-9)
+                    phase_ml_probs = {ph_cls[k]: probs_m[:, k] for k in range(len(ph_cls))}
+            except Exception:
+                phase_ml_probs = None
 
     event_labels: list[str] = []
     event_colors: list[str] = []
@@ -860,19 +895,27 @@ def classify_comprehensive_events(
         )
         # Sıcak kama (850 hPa > +0.5°C) + yer donma altı (T <= 0.0°C) -> Donan Yağmur / Buzlanma
         is_freezing_rain = p > 0.08 and t850 >= 0.6 and t <= 0.0 and wb_i <= 0.2
-        is_snow = p > 0.05 and (
-            wb_i <= 0.5 or (t850 <= -5.0 and frz <= (eff_elev + 250.0))
-        )
-        is_sleet = p > 0.05 and (not is_snow) and (wb_i <= 1.8 and t850 <= -2.8)
-
-        if p > 0.05:
-            if is_snow:
-                prob_snow[i] = min(98.0, 55.0 + p * 18.0 + max(0.0, 1.0 - wb_i) * 15.0)
-            elif is_sleet:
-                prob_snow[i] = 48.0
-                prob_rain[i] = 52.0
-            else:
-                prob_rain[i] = min(98.0, 50.0 + p * 20.0)
+        if p > 0.05 and phase_ml_probs is not None:
+            ml_p_rain = float(phase_ml_probs.get(0, np.zeros(n))[i])
+            ml_p_sleet = float(phase_ml_probs.get(1, np.zeros(n))[i])
+            ml_p_snow = float(phase_ml_probs.get(2, np.zeros(n))[i])
+            is_snow = ml_p_snow >= max(ml_p_rain, ml_p_sleet) and ml_p_snow >= 0.45 and t <= 3.5
+            is_sleet = (not is_snow) and (ml_p_sleet >= 0.35 or (ml_p_snow >= 0.28 and t <= 4.0))
+            prob_snow[i] = round(min(98.0, (ml_p_snow + 0.5 * ml_p_sleet) * 100.0), 1)
+            prob_rain[i] = round(min(98.0, (ml_p_rain + 0.5 * ml_p_sleet) * 100.0), 1)
+        else:
+            is_snow = p > 0.05 and (
+                wb_i <= 0.5 or (t850 <= -5.0 and frz <= (eff_elev + 250.0))
+            )
+            is_sleet = p > 0.05 and (not is_snow) and (wb_i <= 1.8 and t850 <= -2.8)
+            if p > 0.05:
+                if is_snow:
+                    prob_snow[i] = min(98.0, 55.0 + p * 18.0 + max(0.0, 1.0 - wb_i) * 15.0)
+                elif is_sleet:
+                    prob_snow[i] = 48.0
+                    prob_rain[i] = 52.0
+                else:
+                    prob_rain[i] = min(98.0, 50.0 + p * 20.0)
 
         if p <= 0.05:
             if vis <= 1000.0 or (dd <= 1.2 and g <= 11.0 and blh <= 380.0):
@@ -1039,7 +1082,7 @@ def predict_location_hourly(
 
     # 4. Çok Katmanlı Hadise Sınıflandırması
     event_labels, event_colors, sky_labels, event_probs = classify_comprehensive_events(
-        atm, pred_temp, pred_wind, pred_gust, pred_precip, eff_elev
+        atm, pred_temp, pred_wind, pred_gust, pred_precip, eff_elev, location_key=resolved_loc.key
     )
 
     # 5. Afet / Risk Sınıflandırma Modeli (8-özellik v5 & 14-özellik v6 + GBDT hibrit uyumlu)
