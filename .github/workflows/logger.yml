@@ -2,7 +2,7 @@ name: 7/24 Saatlik Veri Toplayıcı ve Doğrulama
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '23 * * * *'
   workflow_dispatch:
 
 permissions:

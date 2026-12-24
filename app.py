@@ -1891,6 +1891,59 @@ def fetch_ltat_24h_metar_history():
                     }
     except Exception:
         pass
+
+    # Yedek / Eksik Saat Tamamlama: aviationweather.gov eksik veya zaman aşımına uğradıysa IEM resmi LTAT arşivinden tamamla
+    if len(hist) < 72:
+        try:
+            import io
+            end_iem = datetime.now(TR_TZ)
+            start_iem = end_iem - timedelta(days=4)
+            iem_resp = requests.get(
+                "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py",
+                params={
+                    "station": "LTAT",
+                    "data": ["tmpc", "sknt", "gust", "wxcodes"],
+                    "year1": start_iem.year,
+                    "month1": start_iem.month,
+                    "day1": start_iem.day,
+                    "year2": end_iem.year,
+                    "month2": end_iem.month,
+                    "day2": end_iem.day,
+                    "tz": "Etc/UTC",
+                    "format": "onlycomma",
+                    "latlon": "no",
+                    "elev": "no",
+                    "missing": "M",
+                    "trace": "T",
+                    "direct": "no",
+                    "report_type": "3",
+                },
+                timeout=10,
+            )
+            if iem_resp.status_code == 200 and iem_resp.text:
+                iem_lines = [ln for ln in iem_resp.text.splitlines() if ln and not ln.startswith("#")]
+                if len(iem_lines) > 1:
+                    df_iem = pd.read_csv(io.StringIO("\n".join(iem_lines)), na_values=["M", "T", ""])
+                    if "valid" in df_iem.columns:
+                        ts_u = pd.to_datetime(df_iem["valid"], utc=True, errors="coerce")
+                        for idx_i, row_i in df_iem.loc[ts_u.notna()].iterrows():
+                            h_key = ts_u.loc[idx_i].tz_convert(TR_TZ).strftime("%Y-%m-%d %H:00")
+                            if h_key in hist and hist[h_key].get("temp") is not None:
+                                continue
+                            t_v = pd.to_numeric(row_i.get("tmpc"), errors="coerce")
+                            g_v = pd.to_numeric(row_i.get("gust"), errors="coerce")
+                            s_v = pd.to_numeric(row_i.get("sknt"), errors="coerce")
+                            w_kmh = round(float(g_v) * 1.852, 1) if pd.notna(g_v) else (round(float(s_v) * 1.852, 1) if pd.notna(s_v) else None)
+                            wx_i = str(row_i.get("wxcodes") or "").upper()
+                            has_wx_i = any(k in wx_i for k in ("RA", "SN", "DZ", "GR", "GS", "PL", "TS"))
+                            hist[h_key] = {
+                                "gust": w_kmh,
+                                "temp": round(float(t_v), 1) if pd.notna(t_v) else None,
+                                "pres": None,
+                                "precip": None if has_wx_i else 0.0,
+                            }
+        except Exception:
+            pass
     return hist
 
 
