@@ -1,0 +1,33 @@
+{
+  "location_key": "darende",
+  "location_display_name": "Darende",
+  "updated_at": "2026-12-24 22:02",
+  "sample_counts": {
+    "temp_hours": 58,
+    "wind_hours": 58,
+    "gust_hours": 0
+  },
+  "temp_model": {
+    "active": false,
+    "reason": "accumulating (58/96h)"
+  },
+  "wind_model": {
+    "active": false,
+    "reason": "accumulating (58/96h)"
+  },
+  "gust_model": {
+    "active": false,
+    "reason": "accumulating (0/96h)"
+  },
+  "metrics": {
+    "temp": {
+      "samples": 58
+    },
+    "wind": {
+      "samples": 58
+    },
+    "gust": {
+      "samples": 0
+    }
+  }
+}

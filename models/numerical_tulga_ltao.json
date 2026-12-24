@@ -1,0 +1,33 @@
+{
+  "location_key": "tulga_ltao",
+  "location_display_name": "Malatya Tulga Havalimanı (LTAO)",
+  "updated_at": "2026-12-24 21:41",
+  "sample_counts": {
+    "temp_hours": 60,
+    "wind_hours": 60,
+    "gust_hours": 0
+  },
+  "temp_model": {
+    "active": false,
+    "reason": "accumulating (60/96h)"
+  },
+  "wind_model": {
+    "active": false,
+    "reason": "accumulating (60/96h)"
+  },
+  "gust_model": {
+    "active": false,
+    "reason": "accumulating (0/96h)"
+  },
+  "metrics": {
+    "temp": {
+      "samples": 60
+    },
+    "wind": {
+      "samples": 60
+    },
+    "gust": {
+      "samples": 0
+    }
+  }
+}

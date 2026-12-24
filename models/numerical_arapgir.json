@@ -1,0 +1,33 @@
+{
+  "location_key": "arapgir",
+  "location_display_name": "Arapgir",
+  "updated_at": "2026-12-24 21:46",
+  "sample_counts": {
+    "temp_hours": 57,
+    "wind_hours": 57,
+    "gust_hours": 0
+  },
+  "temp_model": {
+    "active": false,
+    "reason": "accumulating (57/96h)"
+  },
+  "wind_model": {
+    "active": false,
+    "reason": "accumulating (57/96h)"
+  },
+  "gust_model": {
+    "active": false,
+    "reason": "accumulating (0/96h)"
+  },
+  "metrics": {
+    "temp": {
+      "samples": 57
+    },
+    "wind": {
+      "samples": 57
+    },
+    "gust": {
+      "samples": 0
+    }
+  }
+}
