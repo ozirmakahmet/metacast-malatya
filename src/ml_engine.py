@@ -974,6 +974,135 @@ def classify_comprehensive_events(
     )
 
 
+def estimate_snow_accumulation_cm(
+    atm: dict[str, np.ndarray],
+    temp_c: np.ndarray,
+    wind_kmh: np.ndarray,
+    precip_mm: np.ndarray,
+    event_labels: list[str],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fiziksel Kar-Su Oranı (SLR) + rüzgâr sıkıştırması + 0 cm zemin sıcaklığıyla saatlik kar örtüsünü (cm) hesaplar."""
+    n = len(temp_c)
+    eff_t = 0.65 * temp_c + 0.35 * atm["t850"]
+    raw_slr = np.clip(8.5 - 0.80 * eff_t, 5.5, 16.5)
+    wind_comp = np.clip(1.0 - np.maximum(0.0, wind_kmh - 22.0) * 0.008, 0.72, 1.0)
+    eff_slr = np.round(raw_slr * wind_comp, 1)
+
+    # Zemin (0 cm) tutunma katsayısı: <=0°C tam tutunma, +2°C üzerinde erime
+    stick_fac = np.clip((2.0 - atm["soil_t"]) / 2.0, 0.0, 1.0)
+    phase_fac = np.zeros(n, dtype=float)
+    for i, lbl in enumerate(event_labels):
+        if "Karla Karışık" in lbl:
+            phase_fac[i] = 0.25
+        elif "Kar" in lbl:
+            phase_fac[i] = 1.0
+
+    # 1 mm su eşdeğeri * SLR / 10 = cm kar yüksekliği
+    snow_cm = np.round((precip_mm * eff_slr / 10.0) * stick_fac * phase_fac, 2)
+    return snow_cm, eff_slr, np.round(stick_fac, 2)
+
+
+def explain_hourly_weather_physics(
+    atm: dict[str, np.ndarray],
+    temp_c: np.ndarray,
+    wind_kmh: np.ndarray,
+    gust_kmh: np.ndarray,
+    precip_mm: np.ndarray,
+    event_label: str,
+    sky_label: str,
+    snow_cm_hourly: np.ndarray,
+    slr_arr: np.ndarray,
+    idx: int,
+) -> str:
+    """Seçili saatte hava olayının NEDEN bu şekilde gerçekleştiğini kısa, net ve fiziksel verilerle açıklar."""
+    n = len(temp_c)
+    if n == 0:
+        return ""
+    i = max(0, min(n - 1, int(idx)))
+    t = float(temp_c[i])
+    t850 = float(atm["t850"][i])
+    wb = float(min(atm["wet_bulb_c"][i], compute_stull_wet_bulb(t, float(atm["rh_pct"][i]))))
+    soil = float(atm["soil_t"][i])
+    blh = float(atm["blh"][i])
+    w = float(wind_kmh[i])
+    g = float(gust_kmh[i])
+    p = float(precip_mm[i])
+    rh = float(atm["rh_pct"][i])
+    cl_low = float(atm["cloud_low"][i])
+    inv_s = float(atm["inversion_strength"][i])
+    s_cm = float(snow_cm_hourly[i]) if i < len(snow_cm_hourly) else 0.0
+    tot_cm = float(np.sum(snow_cm_hourly))
+    slr = float(slr_arr[i]) if i < len(slr_arr) else 10.0
+
+    if "Donan Yağmur" in event_label:
+        return (
+            f"🧊 **Neden Donan Yağmur?** 850 hPa **{t850:+.1f}°C** ile üst katmanda sıcak kama oluştururken "
+            f"yer seviyesi **{t:+.1f}°C** (zemin **{soil:+.1f}°C**); düşen yağmur yüzeye temas edince anında donuyor."
+        )
+    if "Dolu" in event_label or "Gök Gürültülü" in event_label:
+        cape_i = float(atm["cape"][i])
+        return (
+            f"⚡ **Neden Konvektif/Oraj?** Atmosfer kararsızlığı yüksek (**CAPE {cape_i:.0f} J/kg**, 500 hPa **{float(atm['t500'][i]):.1f}°C**) "
+            f"ve hamle **{g:.0f} km/s**; dikey hava akımları kuvvetli sağanak/dolu üretiyor."
+        )
+    if "Karla Karışık" in event_label:
+        return (
+            f"🌨️ **Neden Karla Karışık Yağmur?** 850 hPa **{t850:+.1f}°C** soğuk, ancak yer sıcaklığı **{t:+.1f}°C** ve "
+            f"ıslak hazne **{wb:+.1f}°C** sınırda kaldığı için kar yere inerken kısmen eriyerek yağmurla karışıyor "
+            f"(yağış **{p:.1f} mm/sa**)."
+        )
+    if "Kar" in event_label:
+        if soil > 1.0:
+            return (
+                f"🌨️ **Neden Islak Kar / Düşük Örtü?** 850 hPa **{t850:+.1f}°C** ve ıslak hazne **{wb:+.1f}°C** kar fazını sağlıyor, "
+                f"ancak zemin **{soil:+.1f}°C** olduğu için düşen kar (**{p:.1f} mm/sa**) zeminde kısmen eriyor "
+                f"(tahmini birikim: **{s_cm:.1f} cm/sa**, 24s toplam **~{tot_cm:.1f} cm**)."
+            )
+        return (
+            f"❄️ **Neden Örtü Yapıcı Kar?** 850 hPa **{t850:+.1f}°C**, yer **{t:+.1f}°C**, ıslak hazne **{wb:+.1f}°C** ve "
+            f"zemin **{soil:+.1f}°C** (tutunma yüksek). **{p:.1f} mm/sa** yağış, **SLR ~{slr:.0f}:1** yoğunluğuyla "
+            f"saatte **~{s_cm:.1f} cm** (günlük toplam **~{tot_cm:.1f} cm**) kar örtüsü üretebilir."
+        )
+    if p > 0.05:
+        if t850 <= -1.0:
+            return (
+                f"💧 **Neden Kar Değil Yağmur?** 850 hPa **{t850:+.1f}°C** olsa da yer sıcaklığı **{t:+.1f}°C** ve "
+                f"ıslak hazne **{wb:+.1f}°C** donma eşiğinin üzerinde kaldığı için yağış (**{p:.1f} mm/sa**) sıvı yağmur olarak düşüyor."
+            )
+        return (
+            f"💧 **Yağış Analizi:** Yer **{t:+.1f}°C**, 850 hPa **{t850:+.1f}°C** ve nem **%{rh:.0f}**; "
+            f"tüm alt katman pozitif sıcaklıkta olduğu için **{p:.1f} mm/sa** sıvı yağmur bekleniyor."
+        )
+    if inv_s >= 0.30:
+        return (
+            f"🌫️ **Neden Normalden Soğuk/Puslu?** 850 hPa **{t850:+.1f}°C** iken yer **{t:+.1f}°C**, sınır tabakası **{blh:.0f} m** "
+            f"ve rüzgâr zayıf (**{w:.0f} km/s**). Sıcaklık terselmesi (enverziyon) soğuk ve nemli (**%{rh:.0f}**) havayı ovada hapsediyor."
+        )
+    if "Sis" in event_label or "Kırağı" in event_label:
+        return (
+            f"🌫️ **Neden Sis/Pus?** Nem **%{rh:.0f}**, rüzgâr zayıf (**{w:.0f} km/s**) ve sınır tabakası sığ (**{blh:.0f} m**); "
+            f"hava karışmadığı için yüzeye yakın yoğunlaşma oluşuyor."
+        )
+    if "Radyasyon Ayazı" in event_label:
+        return (
+            f"🧊 **Neden Radyasyon Ayazı?** Gökyüzü açık/ince bulutlu (alçak bulut **%{cl_low:.0f}**) ve rüzgâr hafif (**{w:.0f} km/s**); "
+            f"yerden uzaya ısı kaybı hızlı olduğu için sıcaklık **{t:+.1f}°C** (zemin **{soil:+.1f}°C**) seviyesine düşüyor."
+        )
+    if "Cephesel Ayaz" in event_label:
+        return (
+            f"❄️ **Neden Cephesel Soğuma?** 850 hPa **{t850:+.1f}°C** soğuk hava taşınımı ve **{w:.0f} km/s** rüzgârla "
+            f"yer seviyesi **{t:+.1f}°C** altında seyrediyor."
+        )
+    if "Fırtına" in event_label:
+        return (
+            f"💨 **Neden Kuvvetli Rüzgâr?** Basınç gradyanı ve açık rüzgâr koridoru nedeniyle rüzgâr hamleleri **{g:.0f} km/s** seviyesine ulaşıyor."
+        )
+    return (
+        f"🌤️ **Atmosfer Özeti:** {sky_label} • Yer **{t:+.1f}°C**, 850 hPa **{t850:+.1f}°C**, nem **%{rh:.0f}**, "
+        f"rüzgâr **{w:.0f} km/s** (hamle **{g:.0f} km/s**); belirgin yağış beklenmiyor."
+    )
+
+
 def predict_location_hourly(
     df_nwp: pd.DataFrame,
     location_key: str,
@@ -1080,9 +1209,12 @@ def predict_location_hourly(
                 point_topo=point_topo,
             )
 
-    # 4. Çok Katmanlı Hadise Sınıflandırması
+    # 4. Çok Katmanlı Hadise Sınıflandırması + Fiziksel Kar Örtüsü (SLR cm)
     event_labels, event_colors, sky_labels, event_probs = classify_comprehensive_events(
         atm, pred_temp, pred_wind, pred_gust, pred_precip, eff_elev, location_key=resolved_loc.key
+    )
+    snow_cm_hourly, slr_ratio, snow_stick_fac = estimate_snow_accumulation_cm(
+        atm, pred_temp, pred_wind, pred_precip, event_labels
     )
 
     # 5. Afet / Risk Sınıflandırma Modeli (8-özellik v5 & 14-özellik v6 + GBDT hibrit uyumlu)
@@ -1123,6 +1255,10 @@ def predict_location_hourly(
         "wind_kmh": pred_wind,
         "gust_kmh": pred_gust,
         "precip_mm": pred_precip,
+        "snow_cm": snow_cm_hourly,
+        "slr_ratio": slr_ratio,
+        "snow_stick_factor": snow_stick_fac,
+        "total_snow_cm": round(float(np.sum(snow_cm_hourly)), 1),
         "cloud_pct": np.round(atm["cloud_total"], 0),
         "cloud_low_pct": np.round(atm["cloud_low"], 0),
         "cloud_mid_pct": np.round(atm["cloud_mid"], 0),

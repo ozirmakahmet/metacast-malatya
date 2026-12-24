@@ -27,6 +27,7 @@ try:
         build_hazard_feature_matrix,
         compute_stull_wet_bulb,
         detect_basin_inversion,
+        explain_hourly_weather_physics,
         extract_atmospheric_frame,
         fetch_and_predict_extended_regime_14d,
         load_hazard_model_payload,
@@ -48,6 +49,7 @@ except ImportError:
         build_hazard_feature_matrix,
         compute_stull_wet_bulb,
         detect_basin_inversion,
+        explain_hourly_weather_physics,
         extract_atmospheric_frame,
         fetch_and_predict_extended_regime_14d,
         load_hazard_model_payload,
@@ -1694,12 +1696,54 @@ def fetch_live_metar():
     except Exception:
         pass
 
+    # Yedek kaynak: aviationweather.gov geçici olarak yanıt vermezse MGM canlı XML'den Erhaç (17199 / LTAT) oku
+    try:
+        import xml.etree.ElementTree as ET
+        mgm_resp = requests.get("https://www.mgm.gov.tr/FTPDATA/analiz/SonDurumlarTumu.xml", timeout=6)
+        if mgm_resp.status_code == 200 and mgm_resp.content:
+            root_xml = ET.fromstring(mgm_resp.content)
+            for node in root_xml.iter():
+                if node.tag.lower() not in ("istasyon", "merkez", "station"):
+                    continue
+                flds = {ch.tag: (ch.text or "").strip() for ch in list(node)}
+                st_id = str(flds.get("staind", "")).strip()
+                st_nm = str(flds.get("istadi", "")).upper()
+                if st_id == "17199" or "ERHAÇ" in st_nm or "ERHAC" in st_nm:
+                    pm = parse_mgm_observation_fields(flds)
+                    if pm["temp_c"] is not None:
+                        fb_w = pm["wind_kmh"]
+                        dur_u = str(pm.get("durum_raw") or "").upper()
+                        dt_m = parse_mgm_utc_timestamp(flds.get("rasatT")) or parse_mgm_utc_timestamp(flds.get("Tarih"))
+                        t_lbl = dt_m.astimezone(TR_TZ).strftime("%H:%M TSİ") if dt_m else datetime.now(TR_TZ).strftime("%H:%M")
+                        return {
+                            "status": "online",
+                            "speed_kmh": round(float(fb_w), 1) if fb_w is not None else None,
+                            "gust_kmh": round(float(fb_w), 1) if fb_w is not None else None,
+                            "wdir_deg": pm["wind_dir_deg"] or 0,
+                            "temp_c": float(pm["temp_c"]),
+                            "dewp_c": None,
+                            "rh_pct": pm["humidity_pct"],
+                            "altim_hpa": None,
+                            "visib_m": None,
+                            "is_hail": False,
+                            "is_ts": "GÖK" in dur_u or "ORAJ" in dur_u,
+                            "is_fog": "SİS" in dur_u or "PUS" in dur_u,
+                            "is_snow": "KAR" in dur_u,
+                            "is_rain": "YAĞMUR" in dur_u or "SAĞANAK" in dur_u,
+                            "cloud_desc": pm.get("durum_raw") or "MGM Canlı",
+                            "warnings": [],
+                            "raw": "MGM Canlı Yedek Akışı (Erhaç 17199)",
+                            "time": t_lbl,
+                        }
+    except Exception:
+        pass
+
     return {
         "status": "offline", "speed_kmh": None, "gust_kmh": None, "wdir_deg": None, "temp_c": None,
         "dewp_c": None, "rh_pct": None, "altim_hpa": None, "visib_m": None,
         "is_hail": False, "is_ts": False, "is_fog": False, "is_snow": False, "is_rain": False,
-        "cloud_desc": "İstasyon Bağlantısı Yok", "warnings": ["NOAA İstasyon verisi çevrimdışı."],
-        "raw": "LTAT İstasyonu Çevrimdışı (Fail-Safe Modu)", "time": datetime.now(TR_TZ).strftime("%H:%M"),
+        "cloud_desc": "İstasyon Bağlantısı Yok", "warnings": ["Erhaç anlık istasyon verisi geçici olarak alınamıyor."],
+        "raw": "LTAT İstasyonu Geçici Çevrimdışı", "time": datetime.now(TR_TZ).strftime("%H:%M"),
     }
 
 
@@ -1967,7 +2011,7 @@ obs_temp = float(metar["temp_c"]) if metar.get("temp_c") is not None else None
 obs_pres = float(metar["altim_hpa"]) if metar.get("altim_hpa") else None
 
 if metar["status"] == "offline":
-    st.warning("⚠️ **FAIL-SAFE AKTİF:** Erhaç yer istasyonu çevrimdışı. Modeller konsensüsü devrede.")
+    st.warning("⚠️ **ERHAÇ CANLI METAR ÇEVRİMDIŞI:** Anlık havalimanı yer ölçümü geçici olarak alınamıyor (MetaCast ML tahminleri aktif olarak çalışmaya devam ediyor).")
 elif metar["status"] == "degraded" and metar["warnings"]:
     st.error(f"⚠️ **SANITY CHECK UYARISI:** {' | '.join(metar['warnings'])}")
 
@@ -3289,6 +3333,9 @@ else:
 
     temp = pd.Series(ml_day["temp_c"], index=df.index, dtype=float)
     precip = pd.Series(ml_day["precip_mm"], index=df.index, dtype=float)
+    snow_cm_s = pd.Series(ml_day.get("snow_cm", np.zeros(len(df))), index=df.index, dtype=float)
+    slr_s = pd.Series(ml_day.get("slr_ratio", np.full(len(df), 10.0)), index=df.index, dtype=float)
+    total_snow_cm_day = float(ml_day.get("total_snow_cm", 0.0))
     if st.session_state.current_date == today_date and _now_h_blend < len(precip) and _now_h_blend < len(api_hourly_precips):
         if api_hourly_precips[_now_h_blend] > float(precip.iloc[_now_h_blend]):
             precip.iloc[_now_h_blend] = float(api_hourly_precips[_now_h_blend])
@@ -3921,6 +3968,28 @@ else:
     )
     if _inv_alert:
         st.warning(_inv_alert)
+
+    _phys_idx = max(0, min(len(df) - 1, int(cur_idx)))
+    _phys_time_lbl = df["time"].iloc[_phys_idx].strftime("%H:00")
+    _phys_explain = explain_hourly_weather_physics(
+        atm_day,
+        temp.to_numpy(dtype=float),
+        np.asarray(ml_day["wind_kmh"], dtype=float),
+        gust_mean.to_numpy(dtype=float),
+        precip.to_numpy(dtype=float),
+        precip_types[_phys_idx],
+        sky_labels_day[_phys_idx],
+        snow_cm_s.to_numpy(dtype=float),
+        slr_s.to_numpy(dtype=float),
+        _phys_idx,
+    )
+    if _phys_explain:
+        st.info(f"**Saat {_phys_time_lbl} Fiziksel Neden Özeti:** {_phys_explain}")
+    if total_snow_cm_day >= 0.2:
+        st.info(
+            f"❄️ **Tahmini 24 Saatlik Kar Örtüsü (Fiziksel SLR):** **~{total_snow_cm_day:.1f} cm** "
+            f"(Zemin sıcaklığı tutunma faktörü ve rüzgâr sıkıştırması dahil)"
+        )
     
     # ==============================================================================
     # 🗂️ 3 ANA SEKME İLE SADELEŞTİRİLMİŞ MODÜLER YAPI
@@ -4802,6 +4871,21 @@ else:
         vp3.metric("850 / 700 hPa", f"{sel_t850:.1f}°C / {sel_t700:.1f}°C", delta=f"500 hPa: {sel_t500:.1f}°C", delta_color="off")
         vp4.metric("Sınır Tabakası (BLH)", f"{sel_blh:.0f} m", delta=f"Enverziyon: {sel_inv_s:.2f} | Donma: {sel_frz:.0f} m", delta_color="off")
         vp5.metric("Seçili Saat Hadise", precip_types[safe_sel_h], delta=f"ML Risk: %{sel_risk:.1f}", delta_color="off")
+
+        _sel_phys_explain = explain_hourly_weather_physics(
+            atm_day,
+            temp.to_numpy(dtype=float),
+            np.asarray(ml_day["wind_kmh"], dtype=float),
+            gust_mean.to_numpy(dtype=float),
+            precip.to_numpy(dtype=float),
+            precip_types[safe_sel_h],
+            sky_labels_day[safe_sel_h],
+            snow_cm_s.to_numpy(dtype=float),
+            slr_s.to_numpy(dtype=float),
+            safe_sel_h,
+        )
+        if _sel_phys_explain:
+            st.info(f"**Saat {selected_time_str} Detaylı Fiziksel Gerekçe:** {_sel_phys_explain}")
 
         ep_cols = st.columns(6)
         for ep_c, (ep_lbl, ep_key) in zip(
