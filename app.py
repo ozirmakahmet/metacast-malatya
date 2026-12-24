@@ -4209,20 +4209,36 @@ else:
     with tab_forecast:
         if mode == "Canlı Operasyonel" and st.session_state.current_date == today_date:
             st.markdown("##### ⚡ Kısa Vade (Önümüzdeki 0–3 Saat) ML & Canlı Gözlem Sentezi")
+            now_sr_ts = pd.Timestamp(datetime.now(TR_TZ).replace(tzinfo=None)).floor("h")
+            sr_matches = np.nonzero((df_raw["time"].dt.floor("h") == now_sr_ts).to_numpy())[0]
+            sr_base_full = int(sr_matches[0]) if len(sr_matches) > 0 else int(np.argmin(np.abs((df_raw["time"] - now_sr_ts).dt.total_seconds().to_numpy())))
             sr_cols = st.columns(4)
             for step_sr in range(4):
-                idx_sr = min(len(df) - 1, cur_idx + step_sr)
-                lbl_sr = "Şimdi" if step_sr == 0 else f"+{step_sr} Saat ({df['time'].iloc[idx_sr].strftime('%H:00')})"
-                ev_sr = precip_types[idx_sr] if precip_types[idx_sr] != "Yağış Yok" else sky_labels_day[idx_sr]
-                cl_sr = f"Alçak %{cloud_low_s.iloc[idx_sr]:.0f} / Top. %{cloud_cover.iloc[idx_sr]:.0f}"
+                full_i = min(len(df_raw) - 1, sr_base_full + step_sr)
+                sr_dt = pd.to_datetime(df_raw["time"].iloc[full_i])
+                day_suffix = " (Yarın)" if sr_dt.date() > today_date else ""
+                lbl_sr = "Şimdi" if step_sr == 0 else f"+{step_sr} Saat ({sr_dt.strftime('%H:00')}{day_suffix})"
+                if step_sr == 0:
+                    t_sr = float(temp.iloc[cur_idx])
+                    g_sr = float(gust_mean.iloc[cur_idx])
+                    ev_sr = precip_types[cur_idx] if precip_types[cur_idx] != "Yağış Yok" else sky_labels_day[cur_idx]
+                    cl_sr = f"Alçak %{cloud_low_s.iloc[cur_idx]:.0f} / Top. %{cloud_cover.iloc[cur_idx]:.0f}"
+                    r_sr = float(probabilities[cur_idx])
+                else:
+                    t_sr = float(ml_full["temp_c"][full_i])
+                    g_sr = float(ml_full["gust_kmh"][full_i])
+                    ev_raw_sr = ml_full["event_labels"][full_i]
+                    ev_sr = ev_raw_sr if ev_raw_sr != "Yağış Yok" else ml_full["sky_labels"][full_i]
+                    cl_sr = f"Alçak %{float(ml_full['cloud_low_pct'][full_i]):.0f} / Top. %{float(ml_full['cloud_pct'][full_i]):.0f}"
+                    r_sr = float(ml_full["risk_pct"][full_i])
                 with sr_cols[step_sr]:
                     st.markdown(
                         f"""
                         <div style="background: rgba(30, 41, 59, 0.65); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px; padding: 9px 11px; margin-bottom: 10px; font-size: 0.81rem;">
                             <div style="color: #38bdf8; font-weight: 700;">⏱️ {lbl_sr}</div>
-                            <div style="font-size: 1.08rem; font-weight: 800; color: #f8fafc; margin: 2px 0;">{temp.iloc[idx_sr]:.1f}°C • <span style="font-size:0.84rem; color:#ffb74d;">{gust_mean.iloc[idx_sr]:.0f} km/s</span></div>
+                            <div style="font-size: 1.08rem; font-weight: 800; color: #f8fafc; margin: 2px 0;">{t_sr:.1f}°C • <span style="font-size:0.84rem; color:#ffb74d;">{g_sr:.0f} km/s</span></div>
                             <div style="color: #e2e8f0;">{ev_sr}</div>
-                            <div style="color: #94a3b8; font-size: 0.74rem; margin-top: 2px;">Bulut: {cl_sr} • Risk: %{probabilities[idx_sr]:.0f}</div>
+                            <div style="color: #94a3b8; font-size: 0.74rem; margin-top: 2px;">Bulut: {cl_sr} • Risk: %{r_sr:.0f}</div>
                         </div>
                         """,
                         unsafe_allow_html=True,
