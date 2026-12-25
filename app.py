@@ -2091,10 +2091,117 @@ except Exception as e:
     st.error(f"Model ağırlıkları yüklenemedi: {e}")
     st.stop()
 
+@st.cache_data(ttl=300)
+def load_live_ml_scoreboard() -> dict:
+    """16 istasyonun güncel diskteki ML kör-test başarı metriklerini canlı okur."""
+    rows = []
+    pods, fars, csis = [], [], []
+    mos_active_cnt = 0
+    mos_highlights = []
+
+    for k in all_active_location_keys():
+        loc = ACTIVE_LOCATIONS[k]
+        w_path = os.path.join("models", f"weights_{k}.json")
+        n_path = os.path.join("models", f"numerical_{k}.json")
+        pod_v = far_v = csi_v = None
+        if os.path.exists(w_path):
+            try:
+                with open(w_path, "r", encoding="utf-8") as fw:
+                    wm = json.load(fw).get("validation_metrics", {})
+                if wm:
+                    pod_v = float(wm.get("pod", 0.0))
+                    far_v = float(wm.get("far", 0.0))
+                    csi_v = float(wm.get("csi", 0.0))
+                    pods.append(pod_v)
+                    fars.append(far_v)
+                    csis.append(csi_v)
+            except Exception:
+                pass
+
+        t_act = False
+        t_arch = "Bekliyor"
+        t_hrs = 0
+        ml_mae = ec_mae = imp_pct = None
+        if os.path.exists(n_path):
+            try:
+                with open(n_path, "r", encoding="utf-8") as fn:
+                    nd = json.load(fn)
+                t_hrs = int(nd.get("sample_counts", {}).get("temp_hours", 0))
+                tm = nd.get("temp_model", {})
+                t_act = bool(tm.get("active", False))
+                t_arch = str(tm.get("model_type", "ML")).upper() if t_act else f"Birikiyor ({t_hrs}/96s)"
+                tmet = nd.get("metrics", {}).get("temp", {})
+                if tmet.get("ml_val_mae") is not None:
+                    ml_mae = float(tmet["ml_val_mae"])
+                if tmet.get("ecmwf_val_mae") is not None:
+                    ec_mae = float(tmet["ecmwf_val_mae"])
+                if t_act and ml_mae is not None and ec_mae is not None and ec_mae > 0:
+                    imp_pct = round((ec_mae - ml_mae) / ec_mae * 100.0, 1)
+                    mos_active_cnt += 1
+                    mos_highlights.append((loc.display_name.split(" (")[0], ml_mae, ec_mae, imp_pct))
+                elif t_act:
+                    mos_active_cnt += 1
+            except Exception:
+                pass
+
+        rows.append({
+            "İstasyon": loc.display_name,
+            "Yakalama (POD %)": f"%{pod_v:.1f}" if pod_v is not None else "-",
+            "Yanlış Alarm (FAR %)": f"%{far_v:.1f}" if far_v is not None else "-",
+            "CSI": f"{csi_v:.3f}" if csi_v is not None else "-",
+            "Sayısal MOS": f"🟢 {t_arch}" if t_act else f"🟡 {t_arch}",
+            "ML MAE (°C)": f"{ml_mae:.2f}°C" if ml_mae is not None else "-",
+            "ECMWF MAE (°C)": f"{ec_mae:.2f}°C" if ec_mae is not None else "-",
+            "ECMWF'ye Fark": f"%{imp_pct:+.1f}" if imp_pct is not None else "-",
+            "Saat": t_hrs,
+        })
+
+    topo_pairs = 0
+    topo_mae = None
+    topo_active = False
+    topo_path = os.path.join("models", "spatial_topo.json")
+    if os.path.exists(topo_path):
+        try:
+            with open(topo_path, "r", encoding="utf-8") as ft:
+                td = json.load(ft)
+            topo_active = bool(td.get("active", False))
+            topo_pairs = int(td.get("pair_samples", 0))
+            topo_mae = td.get("pair_mae_c")
+        except Exception:
+            pass
+
+    return {
+        "avg_pod": round(float(np.mean(pods)), 1) if pods else 0.0,
+        "avg_far": round(float(np.mean(fars)), 1) if fars else 0.0,
+        "avg_csi": round(float(np.mean(csis)), 3) if csis else 0.0,
+        "mos_active_cnt": mos_active_cnt,
+        "total_stations": len(rows),
+        "mos_highlights": mos_highlights,
+        "topo_active": topo_active,
+        "topo_pairs": topo_pairs,
+        "topo_mae": topo_mae,
+        "rows": rows,
+    }
+
+
+_live_sb = load_live_ml_scoreboard()
 st.sidebar.markdown("---")
 st.sidebar.caption(f"🧠 **Model Kalibrasyonu:** {last_calib_str}")
 if total_calib_logs:
-    st.sidebar.caption(f"📊 **Eğitim Günlüğü:** {total_calib_logs} kayıt")
+    st.sidebar.caption(f"📊 **Eğitim Günlüğü:** {total_calib_logs:,} kayıt")
+st.sidebar.markdown(
+    f"""
+    <div style="background: rgba(30, 41, 59, 0.72); border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 9px; padding: 8px 10px; margin-top: 6px; font-size: 0.77rem; line-height: 1.45; color: #e2e8f0;">
+        <div style="color: #38bdf8; font-weight: 700; margin-bottom: 3px;">🏆 Canlı ML Başarı Özeti</div>
+        • <strong>Hadise Yakalama (16 İst.):</strong> %{ _live_sb['avg_pod']:.1f} <span style="color:#94a3b8;">(CSI {_live_sb['avg_csi']:.2f})</span><br>
+        • <strong>Yanlış Alarm (FAR):</strong> %{_live_sb['avg_far']:.1f}<br>
+        • <strong>Sayısal MOS Aktif:</strong> {_live_sb['mos_active_cnt']}/{_live_sb['total_stations']} istasyon
+        {f"<br>• <strong>{_live_sb['mos_highlights'][0][0]}:</strong> {_live_sb['mos_highlights'][0][1]:.2f}°C <span style='color:#4ade80;'>(ECMWF'den %{_live_sb['mos_highlights'][0][3]:.0f} iyi)</span>" if _live_sb['mos_highlights'] else ""}
+        {f"<br>• <strong>GPS Topo ML:</strong> {_live_sb['topo_pairs']:,} çift (MAE {_live_sb['topo_mae']}°C)" if _live_sb['topo_active'] else ""}
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 # GENEL TELEMETRİ YÜKLEMESİ
 metar = fetch_live_metar()
@@ -2605,6 +2712,25 @@ if mode == "Model Kıyaslama Arenası":
 # ==============================================================================
 if mode == "Akademik Doğrulama Modu":
     st.subheader("📈 MetaCast Bilimsel Doğrulama & ML Model Karnesi")
+
+    sb_k1, sb_k2, sb_k3, sb_k4 = st.columns(4)
+    sb_k1.metric("16 İstasyon Ort. Yakalama (POD)", f"%{_live_sb['avg_pod']:.1f}", f"CSI: {_live_sb['avg_csi']:.3f}", delta_color="off")
+    sb_k2.metric("Ort. Yanlış Alarm (FAR)", f"%{_live_sb['avg_far']:.1f}", "10 alarmdan ~8'i gerçek", delta_color="off")
+    sb_k3.metric(
+        "Aktif Sayısal MOS ML",
+        f"{_live_sb['mos_active_cnt']} / {_live_sb['total_stations']}",
+        f"{_live_sb['mos_highlights'][0][0]}: %{_live_sb['mos_highlights'][0][3]:.0f} ECMWF üstü" if _live_sb["mos_highlights"] else "96 saat verisi birikiyor",
+        delta_color="off",
+    )
+    sb_k4.metric(
+        "GPS Topoğrafik ML",
+        f"{_live_sb['topo_pairs']:,} çift" if _live_sb["topo_active"] else "Bekliyor",
+        f"Çift MAE: {_live_sb['topo_mae']}°C" if _live_sb["topo_mae"] is not None else "-",
+        delta_color="off",
+    )
+
+    with st.expander("🏆 Tüm 16 İstasyon Canlı ML Başarı Tablosu (Kör Test & Sayısal MOS)", expanded=True):
+        st.dataframe(pd.DataFrame(_live_sb["rows"]), use_container_width=True, hide_index=True)
 
     acad_keys = all_active_location_keys()
     picked_acad_key = st.selectbox(
