@@ -489,7 +489,7 @@ def analyze_route_weather_4d(start_lat: float, start_lon: float, end_lat: float,
             )
             risk_level = max(risk_level, 1)
 
-        if ((tpi_wp is not None and float(tpi_wp) >= 15.0) or (elev is not None and elev >= 1350)) and (gust >= 42.0 or raw_t <= 0.0):
+        if ((tpi_wp is not None and float(tpi_wp) >= 15.0) or (elev is not None and elev >= 1350 and (tpi_wp is None or float(tpi_wp) > -10.0))) and (gust >= 42.0 or raw_t <= 0.0):
             elev_lbl_wp = f"{elev} m" if elev is not None else "yüksek kesim"
             terrain_alerts.append(
                 f"Yüksek geçit/tepe ({elev_lbl_wp}): açık rüzgâr ({gust:.0f} km/s) ve soğuk nedeniyle savrulma ve ani buzlanma riski."
@@ -3526,7 +3526,7 @@ else:
     precip = pd.Series(ml_day["precip_mm"], index=df.index, dtype=float)
     snow_cm_s = pd.Series(ml_day.get("snow_cm", np.zeros(len(df))), index=df.index, dtype=float)
     slr_s = pd.Series(ml_day.get("slr_ratio", np.full(len(df), 10.0)), index=df.index, dtype=float)
-    total_snow_cm_day = float(ml_day.get("total_snow_cm", 0.0))
+    total_snow_cm_day = round(float(snow_cm_s.sum()), 1)
     if st.session_state.current_date == today_date and _now_h_blend < len(precip) and _now_h_blend < len(api_hourly_precips):
         if api_hourly_precips[_now_h_blend] > float(precip.iloc[_now_h_blend]):
             precip.iloc[_now_h_blend] = float(api_hourly_precips[_now_h_blend])
@@ -4101,6 +4101,9 @@ else:
         is_snow_phase = df["precip_type"].str.contains("Kar|Tipi", na=False).astype(int)
         hail_potential = df["precip_type"].str.contains("Dolu|Gök Gürültülü", na=False).astype(int)
         probabilities = np.asarray(ml_wd_sync["risk_pct"], dtype=float)
+        snow_cm_s = pd.Series(ml_wd_sync.get("snow_cm", np.zeros(len(df))), index=df.index, dtype=float)
+        slr_s = pd.Series(ml_wd_sync.get("slr_ratio", np.full(len(df), 10.0)), index=df.index, dtype=float)
+        total_snow_cm_day = round(float(snow_cm_s.sum()), 1)
         xai_contributions_day = ml_wd_sync["xai_contributions"]
         xai_meta_day = ml_wd_sync["xai_feature_meta"]
     
