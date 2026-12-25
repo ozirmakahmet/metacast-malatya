@@ -1,19 +1,19 @@
 {
   "location_key": "yazihan",
   "location_display_name": "Yazıhan",
-  "updated_at": "2026-12-24 22:12",
+  "updated_at": "2026-12-25 04:05",
   "sample_counts": {
-    "temp_hours": 58,
-    "wind_hours": 58,
+    "temp_hours": 59,
+    "wind_hours": 59,
     "gust_hours": 0
   },
   "temp_model": {
     "active": false,
-    "reason": "accumulating (58/96h)"
+    "reason": "accumulating (59/96h)"
   },
   "wind_model": {
     "active": false,
-    "reason": "accumulating (58/96h)"
+    "reason": "accumulating (59/96h)"
   },
   "gust_model": {
     "active": false,
@@ -21,10 +21,10 @@
   },
   "metrics": {
     "temp": {
-      "samples": 58
+      "samples": 59
     },
     "wind": {
-      "samples": 58
+      "samples": 59
     },
     "gust": {
       "samples": 0

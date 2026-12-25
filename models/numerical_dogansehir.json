@@ -1,19 +1,19 @@
 {
   "location_key": "dogansehir",
   "location_display_name": "Doğanşehir",
-  "updated_at": "2026-12-24 21:54",
+  "updated_at": "2026-12-25 04:01",
   "sample_counts": {
-    "temp_hours": 58,
-    "wind_hours": 58,
+    "temp_hours": 60,
+    "wind_hours": 60,
     "gust_hours": 0
   },
   "temp_model": {
     "active": false,
-    "reason": "accumulating (58/96h)"
+    "reason": "accumulating (60/96h)"
   },
   "wind_model": {
     "active": false,
-    "reason": "accumulating (58/96h)"
+    "reason": "accumulating (60/96h)"
   },
   "gust_model": {
     "active": false,
@@ -21,10 +21,10 @@
   },
   "metrics": {
     "temp": {
-      "samples": 58
+      "samples": 60
     },
     "wind": {
-      "samples": 58
+      "samples": 60
     },
     "gust": {
       "samples": 0

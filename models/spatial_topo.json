@@ -1,32 +1,34 @@
 {
   "active": true,
-  "updated_at": "2026-12-24 22:15",
-  "pair_samples": 5473,
-  "wind_pair_samples": 1015,
-  "pair_mae_c": 1.348,
+  "updated_at": "2026-12-25 04:06",
+  "pair_samples": 6467,
+  "wind_pair_samples": 1293,
+  "pair_mae_c": 1.405,
   "temp_coefs": {
-    "d_elev_100m": -0.4372,
-    "d_tpi_10m_x_clear_night": 0.2592,
+    "d_elev_100m": -0.4224,
+    "d_tpi_10m_x_clear_night": 0.251,
     "d_southness_x_clear_day": 0.0,
-    "d_dam_prox_x_night": 1.6
+    "d_dam_prox_x_night": 1.6,
+    "d_elev_100m_x_inversion": 0.0,
+    "d_tpi_10m_x_inversion": 0.0
   },
   "wind_coefs": {
-    "d_elev_100m": 0.0249,
-    "d_tpi_10m": 0.0146
+    "d_elev_100m": 0.016,
+    "d_tpi_10m": 0.0117
   },
   "station_profiles": {
     "erhac": {
-      "elev": null,
-      "tpi": null,
-      "relief_m": null,
-      "slope_deg": null,
+      "elev": 848,
+      "tpi": -6.8,
+      "relief_m": 34.0,
+      "slope_deg": 0.6,
       "aspect_deg": null,
       "southness": 0.0,
       "karakaya_dist_km": 41.77,
-      "terrain_type": "unknown",
-      "terrain_label": "Topoğrafya verisi alınamadı",
-      "aspect_label": "Belirsiz",
-      "elevation_status": "unavailable",
+      "terrain_type": "duzluk",
+      "terrain_label": "➖ Ova / Düzlük (848 m)",
+      "aspect_label": "Düz / Yönelimsiz",
+      "elevation_status": "ok",
       "exact_point_mode": false,
       "transparency_note": null
     },
