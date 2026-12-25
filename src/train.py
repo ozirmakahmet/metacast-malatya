@@ -836,7 +836,7 @@ def fetch_iem_metar_archive_erhac(days_back: int = 730) -> pd.DataFrame:
 def collect_ground_truth_hourly(location: LocationConfig) -> pd.DataFrame:
     """Konumun veritabanındaki tüm gerçek saatlik sıcaklık/rüzgâr/hamle gözlemlerini birleştirir."""
     rows: list[dict[str, Any]] = []
-    iem_df = fetch_iem_metar_archive_erhac(days_back=730) if location.key == "erhac" else pd.DataFrame()
+    iem_df = fetch_iem_metar_archive_erhac(days_back=365) if location.key == "erhac" else pd.DataFrame()
 
     if not os.path.exists(DB_PATH):
         if not iem_df.empty:
@@ -931,7 +931,7 @@ def collect_ground_truth_hourly(location: LocationConfig) -> pd.DataFrame:
 
 
 def fetch_historical_nwp_for_window(location: LocationConfig, start_date: str, end_date: str) -> pd.DataFrame | None:
-    """Open-Meteo Historical Forecast API üzerinden geçmiş gerçek ECMWF+GFS+ICON tahminlerini (180 günlük parçalarla) çeker."""
+    """Open-Meteo Historical Forecast API üzerinden geçmiş gerçek ECMWF+GFS+ICON tahminlerini (90 günlük hafif parçalarla) çeker."""
     url = "https://historical-forecast-api.open-meteo.com/v1/forecast"
     start_dt = pd.to_datetime(start_date)
     end_dt = pd.to_datetime(end_date)
@@ -941,7 +941,7 @@ def fetch_historical_nwp_for_window(location: LocationConfig, start_date: str, e
     chunks: list[pd.DataFrame] = []
     cur_start = start_dt
     while cur_start <= end_dt:
-        cur_end = min(end_dt, cur_start + timedelta(days=179))
+        cur_end = min(end_dt, cur_start + timedelta(days=89))
         params = {
             "latitude": location.lat,
             "longitude": location.lon,
@@ -1196,6 +1196,13 @@ def train_numerical_mos_for_location(location: LocationConfig) -> tuple[str, pd.
     start_d = df_obs["time"].min().strftime("%Y-%m-%d")
     end_d = df_obs["time"].max().strftime("%Y-%m-%d")
     df_nwp = fetch_historical_nwp_for_window(location, start_d, end_d)
+    if df_nwp is None or df_nwp.empty:
+        # Geniş pencere zaman aşımı/limit yerse otomatik son 90 güne düşerek eğitimi kurtar
+        fb_start = (pd.to_datetime(end_d) - timedelta(days=90)).strftime("%Y-%m-%d")
+        if fb_start > start_d:
+            print(f"[MOS NWP] {location.display_name}: tam pencere alınamadı, son 90 güne ({fb_start} -> {end_d}) geçiliyor...")
+            time.sleep(6)
+            df_nwp = fetch_historical_nwp_for_window(location, fb_start, end_d)
     if df_nwp is None or df_nwp.empty:
         return f"{location.display_name} MOS: geçmiş NWP alınamadı", df_obs
 
