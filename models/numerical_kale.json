@@ -1,19 +1,19 @@
 {
   "location_key": "kale",
   "location_display_name": "Kale",
-  "updated_at": "2026-12-25 04:02",
+  "updated_at": "2026-12-27 04:49",
   "sample_counts": {
-    "temp_hours": 59,
-    "wind_hours": 59,
+    "temp_hours": 64,
+    "wind_hours": 64,
     "gust_hours": 0
   },
   "temp_model": {
     "active": false,
-    "reason": "accumulating (59/96h)"
+    "reason": "accumulating (64/96h)"
   },
   "wind_model": {
     "active": false,
-    "reason": "accumulating (59/96h)"
+    "reason": "accumulating (64/96h)"
   },
   "gust_model": {
     "active": false,
@@ -21,10 +21,10 @@
   },
   "metrics": {
     "temp": {
-      "samples": 59
+      "samples": 64
     },
     "wind": {
-      "samples": 59
+      "samples": 64
     },
     "gust": {
       "samples": 0

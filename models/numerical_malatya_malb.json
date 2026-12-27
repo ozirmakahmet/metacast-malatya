@@ -1,19 +1,19 @@
 {
   "location_key": "malatya_malb",
   "location_display_name": "Malatya (MALB)",
-  "updated_at": "2026-12-24 21:38",
+  "updated_at": "2026-12-27 04:24",
   "sample_counts": {
-    "temp_hours": 58,
-    "wind_hours": 58,
+    "temp_hours": 63,
+    "wind_hours": 63,
     "gust_hours": 0
   },
   "temp_model": {
     "active": false,
-    "reason": "accumulating (58/96h)"
+    "reason": "accumulating (63/96h)"
   },
   "wind_model": {
     "active": false,
-    "reason": "accumulating (58/96h)"
+    "reason": "accumulating (63/96h)"
   },
   "gust_model": {
     "active": false,
@@ -21,10 +21,10 @@
   },
   "metrics": {
     "temp": {
-      "samples": 58
+      "samples": 63
     },
     "wind": {
-      "samples": 58
+      "samples": 63
     },
     "gust": {
       "samples": 0

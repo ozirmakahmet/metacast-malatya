@@ -1,19 +1,19 @@
 {
   "location_key": "puturge",
   "location_display_name": "Pütürge",
-  "updated_at": "2026-12-25 04:05",
+  "updated_at": "2026-12-27 05:05",
   "sample_counts": {
-    "temp_hours": 59,
-    "wind_hours": 59,
+    "temp_hours": 63,
+    "wind_hours": 63,
     "gust_hours": 0
   },
   "temp_model": {
     "active": false,
-    "reason": "accumulating (59/96h)"
+    "reason": "accumulating (63/96h)"
   },
   "wind_model": {
     "active": false,
-    "reason": "accumulating (59/96h)"
+    "reason": "accumulating (63/96h)"
   },
   "gust_model": {
     "active": false,
@@ -21,10 +21,10 @@
   },
   "metrics": {
     "temp": {
-      "samples": 59
+      "samples": 63
     },
     "wind": {
-      "samples": 59
+      "samples": 63
     },
     "gust": {
       "samples": 0
