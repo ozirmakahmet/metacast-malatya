@@ -18,6 +18,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -315,16 +316,35 @@ def fetch_and_archive(db_path: Path) -> dict[str, Any] | None:
     print("İşlem: yalnızca ili=MALATYA kayıtları ham biçimde saklanır.")
     print("Not: birim, saat dilimi, -99 ve sıfır değerleri yorumlanmaz.\n")
 
-    response = requests.get(
-        SOURCE_URL,
-        timeout=REQUEST_TIMEOUT,
-        headers={"User-Agent": "MetaCast-Malatya-Raw-Observation-Archive/1.0"},
-    )
-    response.raise_for_status()
-    if len(response.content) > MAX_RESPONSE_BYTES:
-        raise ValueError(
-            f"MGM XML yanıtı beklenen boyut sınırını aştı: {len(response.content)} byte"
-        )
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; MetaCast-Malatya/1.0)",
+        "Accept": "application/xml, text/xml, */*;q=0.8",
+        "Connection": "close",
+    }
+    response = None
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = requests.get(
+                SOURCE_URL,
+                timeout=REQUEST_TIMEOUT,
+                headers=headers,
+            )
+            response.raise_for_status()
+            if len(response.content) > MAX_RESPONSE_BYTES:
+                raise ValueError(
+                    f"MGM XML yanıtı beklenen boyut sınırını aştı: {len(response.content)} byte"
+                )
+            break
+        except Exception as err:
+            last_err = err
+            response = None
+            if attempt < 2:
+                wait_s = 6 * (attempt + 1)
+                print(f"[MGM Arşiv] Deneme {attempt + 1}/3 başarısız ({err}), {wait_s}s bekleniyor...")
+                time.sleep(wait_s)
+    if response is None:
+        raise last_err if last_err else RuntimeError("MGM XML yanıtı alınamadı")
 
     result = save_snapshot(
         db_path,

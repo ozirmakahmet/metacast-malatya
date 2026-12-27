@@ -1193,18 +1193,23 @@ def train_numerical_mos_for_location(location: LocationConfig) -> tuple[str, pd.
             )
         return f"{location.display_name} MOS: veri birikiyor ({len(df_obs)} saat)", df_obs
 
-    start_d = df_obs["time"].min().strftime("%Y-%m-%d")
-    end_d = df_obs["time"].max().strftime("%Y-%m-%d")
+    max_end_dt = pd.Timestamp(datetime.now(TR_TZ).replace(tzinfo=None)).normalize()
+    end_dt_obs = min(pd.to_datetime(df_obs["time"].max()).normalize(), max_end_dt)
+    min_start_cap = end_dt_obs - timedelta(days=365)
+    start_dt_obs = max(pd.to_datetime(df_obs["time"].min()).normalize(), min_start_cap)
+    start_d = start_dt_obs.strftime("%Y-%m-%d")
+    end_d = end_dt_obs.strftime("%Y-%m-%d")
+
     df_nwp = fetch_historical_nwp_for_window(location, start_d, end_d)
     if df_nwp is None or df_nwp.empty:
         # Geniş pencere zaman aşımı/limit yerse otomatik son 90 güne düşerek eğitimi kurtar
-        fb_start = (pd.to_datetime(end_d) - timedelta(days=90)).strftime("%Y-%m-%d")
-        if fb_start > start_d:
-            print(f"[MOS NWP] {location.display_name}: tam pencere alınamadı, son 90 güne ({fb_start} -> {end_d}) geçiliyor...")
-            time.sleep(6)
-            df_nwp = fetch_historical_nwp_for_window(location, fb_start, end_d)
+        fb_end = (end_dt_obs - timedelta(days=1)).strftime("%Y-%m-%d")
+        fb_start = (end_dt_obs - timedelta(days=90)).strftime("%Y-%m-%d")
+        print(f"[MOS NWP] {location.display_name}: tam pencere ({start_d}->{end_d}) alınamadı, son 90 güne ({fb_start}->{fb_end}) geçiliyor...")
+        time.sleep(6)
+        df_nwp = fetch_historical_nwp_for_window(location, fb_start, fb_end)
     if df_nwp is None or df_nwp.empty:
-        return f"{location.display_name} MOS: geçmiş NWP alınamadı", df_obs
+        return f"{location.display_name} MOS: geçmiş NWP alınamadı ({start_d}->{end_d})", df_obs
 
     merged = pd.merge(df_nwp, df_obs, on="time", how="inner").sort_values("time").reset_index(drop=True)
     if merged.empty:
