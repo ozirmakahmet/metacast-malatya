@@ -2041,6 +2041,7 @@ nav_choice = st.sidebar.radio(
     "Çalışma Modu:",
     [
         "🟢 Canlı Operasyonel",
+        "🍑 Zirai & Kayısı Meteorolojisi",
         "🧭 AI Rota & Yolculuk Asistanı",
         "🥊 Model Arenası",
         "📂 Geçmiş Test Vakaları",
@@ -2052,6 +2053,8 @@ nav_choice = st.sidebar.radio(
 
 if nav_choice == "🟢 Canlı Operasyonel":
     mode = "Canlı Operasyonel"
+elif nav_choice == "🍑 Zirai & Kayısı Meteorolojisi":
+    mode = "Zirai Kayısı Meteorolojisi"
 elif nav_choice == "🧭 AI Rota & Yolculuk Asistanı":
     mode = "AI Rota Asistanı"
 elif nav_choice == "🥊 Model Arenası":
@@ -3022,6 +3025,291 @@ if mode == "What-If Laboratuvarı":
     r2.metric("Dağ Blokajı", f"%{sim_blockage * 100:.0f}")
     r3.metric("ML Risk Olasılığı", f"%{sim_final_risk:.1f}", delta=f"Eşik: %{sim_ml['optimal_threshold_pct']:.0f}")
     r4.metric("Dikey Fark (2m - 850hPa)", f"{sim_temp - sim_t850:+.1f}°C")
+    st.stop()
+
+# ==============================================================================
+# 🍑 ZİRAİ & KAYISI METEOROLOJİSİ MODU (7 GÜNLÜK İLAÇLAMA PENCERESİ & ZİRAİ DON)
+# ==============================================================================
+if mode == "Zirai Kayısı Meteorolojisi":
+    st.markdown("## 🍑 Malatya Kayısı & Zirai Meteoroloji Karar Paneli")
+    st.caption(
+        "Seçtiğiniz ilçe veya GPS bahçe konumu için önümüzdeki 7 günün ML tahminlerinden "
+        "ilaçlama uygunluk pencerelerini (yağışsız saat, rüzgâr sürüklenmesi, don ve nem) hesaplar."
+    )
+
+    now_ag = datetime.now(TR_TZ)
+    cur_m_ag = now_ag.month
+
+    AGRO_PROFILES = {
+        "kislik_bordo": {
+            "label": "🍂 Kışlık Bordo Bulamacı / Bakırlı İlaçlama (Aralık–Şubat • Gözler Kabarmadan)",
+            "rainfree_h": 36,
+            "max_wind": 14.0,
+            "max_gust": 22.0,
+            "min_t": 5.0,
+            "max_t": 24.0,
+            "min_next12_t": 0.5,
+            "min_rh": 35.0,
+            "max_rh": 85.0,
+            "note": "Islak bakırlı tabakanın donmaması için takip eden 12 saatte don olmamalı ve en az 36 saat yağış düşmemelidir.",
+        },
+        "monilya": {
+            "label": "🌸 Pembe Tomurcuk / Çiçek Monilyası Mücadelesi (Mart–Nisan)",
+            "rainfree_h": 24,
+            "max_wind": 12.0,
+            "max_gust": 20.0,
+            "min_t": 8.0,
+            "max_t": 26.0,
+            "min_next12_t": 1.0,
+            "min_rh": 35.0,
+            "max_rh": 85.0,
+            "note": "Çiçeklenme öncesi/sırasında arı faaliyetinin düşük olduğu sakin saatler ve en az 24 saat yağışsız pencere gerekir.",
+        },
+        "yaprak_delen": {
+            "label": "🌿 Yaprak Delen (Çil) & Çağla Dönemi Bakımı (Nisan–Mayıs)",
+            "rainfree_h": 24,
+            "max_wind": 14.0,
+            "max_gust": 22.0,
+            "min_t": 8.0,
+            "max_t": 27.0,
+            "min_next12_t": 1.5,
+            "min_rh": 35.0,
+            "max_rh": 82.0,
+            "note": "Meyve tutumu sonrası yaprakların kuruması için en az 24 saat yağışsız ve düşük rüzgârlı saatler seçilmelidir.",
+        },
+        "yaz_bakim": {
+            "label": "☀️ Yaz Zararlıları / Yaprak Biti & Güve (Haziran–Ağustos)",
+            "rainfree_h": 24,
+            "max_wind": 12.0,
+            "max_gust": 20.0,
+            "min_t": 12.0,
+            "max_t": 28.0,
+            "min_next12_t": 5.0,
+            "min_rh": 30.0,
+            "max_rh": 80.0,
+            "note": "28°C üzeri öğle sıcağında buharlaşma ve yaprak yanığı riski nedeniyle serin sabah/akşam saatleri tercih edilir.",
+        },
+        "sonbahar_bordo": {
+            "label": "🍁 Sonbahar Yaprak Dökümü Bordo Bulamacı (Ekim–Kasım)",
+            "rainfree_h": 36,
+            "max_wind": 14.0,
+            "max_gust": 22.0,
+            "min_t": 5.0,
+            "max_t": 24.0,
+            "min_next12_t": 0.5,
+            "min_rh": 35.0,
+            "max_rh": 85.0,
+            "note": "Yaprakların %75'i döküldükten sonra, en az 36 saat yağışsız ve gece donu olmayan günlerde uygulanmalıdır.",
+        },
+    }
+
+    if cur_m_ag in (12, 1, 2):
+        def_ag_key = "kislik_bordo"
+    elif cur_m_ag == 3:
+        def_ag_key = "monilya"
+    elif cur_m_ag in (4, 5):
+        def_ag_key = "yaprak_delen"
+    elif cur_m_ag in (6, 7, 8, 9):
+        def_ag_key = "yaz_bakim"
+    else:
+        def_ag_key = "sonbahar_bordo"
+
+    ag_keys_list = list(AGRO_PROFILES.keys())
+    ag_loc_keys = all_active_location_keys()
+
+    ag_c1, ag_c2, ag_c3 = st.columns([1.4, 1.8, 0.9])
+    with ag_c1:
+        picked_ag_loc_key = st.selectbox(
+            "📍 İlçe / Bahçe Bölgesi:",
+            options=ag_loc_keys,
+            index=ag_loc_keys.index("battalgazi") if "battalgazi" in ag_loc_keys else 0,
+            format_func=lambda k: ACTIVE_LOCATIONS[k].display_name,
+        )
+    with ag_c2:
+        picked_ag_prof_key = st.selectbox(
+            "🧪 Dönem / İlaçlama Türü (Mevsime göre otomatik seçilir):",
+            options=ag_keys_list,
+            index=ag_keys_list.index(def_ag_key),
+            format_func=lambda k: AGRO_PROFILES[k]["label"],
+        )
+    with ag_c3:
+        st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
+        use_ag_gps = st.checkbox("📍 GPS Bahçe Konumu", value=False, help="Bahçenizin tam vadi/yamaç topoğrafyasına göre hesaplar")
+
+    ag_loc_cfg = ACTIVE_LOCATIONS[picked_ag_loc_key]
+    ag_lat, ag_lon = ag_loc_cfg.lat, ag_loc_cfg.lon
+    ag_exact = False
+    ag_topo = None
+    ag_title = ag_loc_cfg.display_name
+
+    if use_ag_gps:
+        ag_gps = get_geolocation(component_key="agro_gps_loc")
+        if ag_gps and "coords" in ag_gps:
+            ag_lat = float(ag_gps["coords"]["latitude"])
+            ag_lon = float(ag_gps["coords"]["longitude"])
+            ag_exact = True
+            ag_topo = analyze_micro_topography(ag_lat, ag_lon, reverse_geocode=True, exact_point_mode=True)
+            ag_loc_cfg, _ = find_nearest_active_location(ag_lat, ag_lon)
+            ag_title = f"🛰️ {ag_topo['place_title']} ({ag_topo['terrain_label']})"
+
+    prof = AGRO_PROFILES[picked_ag_prof_key]
+    st.info(
+        f"**Seçili Dönem Şartları:** En az **{prof['rainfree_h']} saat** yağışsız • "
+        f"Rüzgâr **≤ {prof['max_wind']:.0f} km/s** (hamle ≤ {prof['max_gust']:.0f}) • "
+        f"Sıcaklık **{prof['min_t']:.0f}°C – {prof['max_t']:.0f}°C** • "
+        f"Sonraki 12 saatte don yok (**> {prof['min_next12_t']:.1f}°C**) • "
+        f"Nem **%{prof['min_rh']:.0f}–%{prof['max_rh']:.0f}**.  \n"
+        f"_{prof['note']}_"
+    )
+
+    with st.spinner(f"{ag_title} için 7 günlük ML zirai ilaçlama penceresi taranıyor..."):
+        df_ag_raw, _ = fetch_live_forecast(ag_lat, ag_lon, f"agro_{ag_loc_cfg.key}_{'gps' if ag_exact else 'gen'}")
+
+    if df_ag_raw is None or df_ag_raw.empty or "time" not in df_ag_raw.columns:
+        st.error("Zirai meteoroloji analizi için tahmin verisi alınamadı.")
+        st.stop()
+
+    ml_ag = predict_location_hourly(
+        df_ag_raw,
+        ag_loc_cfg.key,
+        exact_point_mode=ag_exact,
+        point_lat=ag_lat if ag_exact else None,
+        point_lon=ag_lon if ag_exact else None,
+        point_topo=ag_topo,
+    )
+
+    now_ag_naive = pd.Timestamp(now_ag.replace(tzinfo=None)).floor("h")
+    ag_times = pd.to_datetime(df_ag_raw["time"])
+    ag_temps = np.asarray(ml_ag["temp_c"], dtype=float)
+    ag_winds = np.asarray(ml_ag["wind_kmh"], dtype=float)
+    ag_gusts = np.asarray(ml_ag["gust_kmh"], dtype=float)
+    ag_precs = np.asarray(ml_ag["precip_mm"], dtype=float)
+    ag_rhs = np.asarray(ml_ag["rh_pct"], dtype=float)
+
+    n_ag = len(ag_times)
+    good_windows = []
+    day_summary_rows = []
+    tr_days_ag = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+
+    for d_off in range(7):
+        d_target = (now_ag + timedelta(days=d_off)).date()
+        d_indices = [i for i in range(n_ag) if ag_times.iloc[i].date() == d_target]
+        if not d_indices:
+            continue
+
+        daytime_idxs = [i for i in d_indices if 8 <= ag_times.iloc[i].hour <= 17 and ag_times.iloc[i] >= now_ag_naive]
+        night_min_d = float(np.min(ag_temps[d_indices]))
+        day_max_d = float(np.max(ag_temps[d_indices]))
+        max_w_d = float(np.max(ag_winds[daytime_idxs])) if daytime_idxs else float(np.max(ag_winds[d_indices]))
+
+        ok_hours = []
+        blockers_count: dict[str, int] = {}
+        min_rain_wait_d = None
+
+        for hi in daytime_idxs:
+            reasons = []
+            # 1. Yağışsız pencere (sonraki rainfree_h saat)
+            rf_end = min(n_ag, hi + int(prof["rainfree_h"]))
+            future_p = ag_precs[hi:rf_end]
+            wet_rel = np.nonzero(future_p >= 0.2)[0]
+            if len(wet_rel) > 0:
+                hrs_to_rain = int(wet_rel[0])
+                min_rain_wait_d = hrs_to_rain if min_rain_wait_d is None else min(min_rain_wait_d, hrs_to_rain)
+                reasons.append(f"{hrs_to_rain}s sonra yağış")
+            # 2. Sıcaklık
+            if ag_temps[hi] < prof["min_t"]:
+                reasons.append("Soğuk (<5°C)")
+            elif ag_temps[hi] > prof["max_t"]:
+                reasons.append("Aşırı sıcak")
+            # 3. Sonraki 12 saatte don riski
+            frz_end = min(n_ag, hi + 12)
+            if float(np.min(ag_temps[hi:frz_end])) <= prof["min_next12_t"]:
+                reasons.append("Gece don riski")
+            # 4. Rüzgâr sürüklenmesi
+            if ag_winds[hi] > prof["max_wind"] or ag_gusts[hi] > prof["max_gust"]:
+                reasons.append("Kuvvetli rüzgâr")
+            # 5. Nem / sis
+            if ag_rhs[hi] > prof["max_rh"] or ag_rhs[hi] < prof["min_rh"]:
+                reasons.append("Yüksek nem/sis" if ag_rhs[hi] > prof["max_rh"] else "Çok kuru hava")
+
+            if not reasons:
+                ok_hours.append(hi)
+            else:
+                for rs in reasons:
+                    blockers_count[rs] = blockers_count.get(rs, 0) + 1
+
+        d_name = "Bugün" if d_off == 0 else ("Yarın" if d_off == 1 else tr_days_ag[d_target.weekday()])
+        d_label = f"{d_name} ({d_target.strftime('%d.%m')})"
+
+        if len(ok_hours) >= 2:
+            h_s = ag_times.iloc[ok_hours[0]].strftime("%H:00")
+            h_e = ag_times.iloc[ok_hours[-1]].strftime("%H:00")
+            avg_t_ok = float(np.mean(ag_temps[ok_hours]))
+            avg_w_ok = float(np.mean(ag_winds[ok_hours]))
+            win_str = f"{h_s}–{h_e}"
+            status_str = "✅ UYGUN"
+            blocker_str = "Tüm şartlar uygun"
+            good_windows.append((d_label, win_str, avg_t_ok, avg_w_ok, len(ok_hours)))
+        elif len(ok_hours) == 1:
+            h_s = ag_times.iloc[ok_hours[0]].strftime("%H:00")
+            win_str = f"{h_s} (Kısa)"
+            status_str = "🟡 KISITLI"
+            top_b = sorted(blockers_count.items(), key=lambda x: x[1], reverse=True)
+            blocker_str = ", ".join(k for k, _ in top_b[:2]) if top_b else "Dar zaman aralığı"
+        else:
+            win_str = "—"
+            status_str = "❌ UYGUN DEĞİL"
+            top_b = sorted(blockers_count.items(), key=lambda x: x[1], reverse=True)
+            blocker_str = ", ".join(k for k, _ in top_b[:2]) if top_b else "Gündüz saati geçti"
+
+        rain_txt = f"{min_rain_wait_d} sa. sonra" if min_rain_wait_d is not None else f"{prof['rainfree_h']}+ sa. yağışsız"
+        day_summary_rows.append({
+            "Gün": d_label,
+            "Durum": status_str,
+            "En Uygun Saatler": win_str,
+            "Gündüz / Gece (°C)": f"{day_max_d:+.1f}° / {night_min_d:+.1f}°",
+            "Gündüz Pik Rüzgâr": f"{max_w_d:.0f} km/s",
+            "Yağışsız Pencere": rain_txt,
+            "Ana Engel / Not": blocker_str,
+        })
+
+    if good_windows:
+        best_w = good_windows[0]
+        st.success(
+            f"✅ **En Yakın Uygun İlaçlama Penceresi ({ag_title}):** **{best_w[0]} • {best_w[1]}** "
+            f"(Ort. **{best_w[2]:+.1f}°C**, rüzgâr **{best_w[3]:.0f} km/s**, sonraki **{prof['rainfree_h']}+ saat yağışsız**, gece donu yok)."
+        )
+    else:
+        st.warning(
+            f"⚠️ **Önümüzdeki 7 Günde Tam Uygun İlaçlama Penceresi Yok ({ag_title}):** "
+            "Yağış, gece donu veya kuvvetli rüzgâr nedeniyle ilacın yıkanma/donma riski yüksek. Aşağıdaki günlük engelleri inceleyin."
+        )
+
+    st.markdown("##### 📅 7 Günlük Kayısı İlaçlama Uygunluk Takvimi")
+    st.dataframe(pd.DataFrame(day_summary_rows), use_container_width=True, hide_index=True)
+
+    # Mevsime duyarlı çiçek/çağla zirai don kontrolü (15 Şubat – 20 Mayıs arasında otomatik aktif)
+    in_blossom_window = (cur_m_ag == 2 and now_ag.day >= 15) or cur_m_ag in (3, 4) or (cur_m_ag == 5 and now_ag.day <= 20)
+    next72_mask = (ag_times >= now_ag_naive) & (ag_times <= now_ag_naive + timedelta(hours=72))
+    next72_min = float(np.min(ag_temps[next72_mask])) if np.any(next72_mask) else 5.0
+    if in_blossom_window:
+        if next72_min <= -1.1:
+            st.error(
+                f"🌸 **KRİTİK ÇİÇEK / ÇAĞLA ZİRAİ DON ALARMI (72 SAAT):** Önümüzdeki 72 saatte en düşük sıcaklık "
+                f"**{next72_min:+.1f}°C** bekleniyor (Çağla eşiği -1.1°C, Tam Çiçek -2.2°C, Tomurcuk -3.9°C). Don savar / yağmurlama hazırlığı yapın!"
+            )
+        else:
+            st.info(f"🌸 **72 Saatlik Çiçek/Çağla Don Takibi:** En düşük beklenen sıcaklık **{next72_min:+.1f}°C** — kritik don eşiğinin üzerinde.")
+    else:
+        st.caption(
+            "🌸 **Zirai Çiçek/Çağla Don Modülü:** Kış dinlenme döneminde ekran gürültüsü yapmaması için arka planda bekletiliyor; "
+            "15 Şubat – 20 Mayıs arasında otomatik devreye girer."
+        )
+
+    st.caption(
+        "⚖️ **Yasal & Zirai Not:** Bu panel yalnızca meteorolojik uygunluk penceresini hesaplar. "
+        "Bahçenize uygun ruhsatlı ürün, etken madde ve kesin dozaj için mutlaka **Ziraat Mühendisi / Malatya İl Tarım** reçetesini esas alın."
+    )
     st.stop()
 
 # ==============================================================================
@@ -4725,47 +5013,6 @@ else:
                     unsafe_allow_html=True,
                 )
     
-        st.write("")
-        st.markdown(f"##### 📋 {selected_day_name} Günü Sektörel Operasyonel Reçeteler")
-    
-        if is_radiation_frost_danger:
-            kayisi_status, kayisi_border = "🚨 ACİL DON TEDBİRİ", "#f44336"
-            kayisi_recete = f"• Sıcaklık {night_min_temp:.1f}°C'ye iniyor. Don savar pervaneleri devreye alın veya yağmurlama sistemiyle koruyucu buz zırhı oluşturun."
-        elif hail_potential.sum() > 0 or (selected_dt == today_date and metar["is_hail"]):
-            kayisi_status, kayisi_border = "⚡ DOLU UYARISI", "#e91e63"
-            kayisi_recete = "• Koruma filelerini gerin; açıkta bulunan hasat ekipmanlarını kapalı depolara çekin."
-        else:
-            kayisi_status, kayisi_border = "🟢 RİSK YOK", "#4caf50"
-            kayisi_recete = "• Sıcaklıklar don eşiğinin üzerinde. Standart bakım ve sulama sürdürülebilir."
-    
-        if peak_gust >= 50.0:
-            santiye_status, santiye_border = "🚨 VİNÇ KİLİDİ", "#f44336"
-            santiye_recete = f"• Hamle {peak_gust:.1f} km/s ile limitleri aşıyor. Kule vinç bomlarını fırdöndüye alın; iskele çalışmalarını durdurun."
-        elif peak_gust >= 35.0:
-            santiye_status, santiye_border = "🟡 DİKKAT", "#ff9800"
-            santiye_recete = "• Hafif çatı ve kalıp malzemelerini sabitleyin; kule vinçlerde yük limitini düşürün."
-        else:
-            santiye_status, santiye_border = "🟢 GÜVENLİ", "#4caf50"
-            santiye_recete = "• Rüzgâr güvenli sınırda. Kaldırma ve iskele faaliyetleri rutin devam edebilir."
-    
-        if is_snow_phase.sum() > 0 or (temp.min() <= 1.0 and precip.sum() > 0.5):
-            loj_status, loj_border = "❄️ BUZLANMA & TUZLAMA", "#2196f3"
-            loj_recete = f"• {active_location_name.split(' (')[0]} yüksek geçitleri ve bağlantı yollarında tuzlama ve gizli buzlanma tedbiri uygulanmalıdır."
-        elif selected_dt == today_date and (metar["is_fog"] or (metar["visib_m"] and metar["visib_m"] <= 1200)):
-            loj_status, loj_border = "🌫️ GÖRÜŞ KISITI", "#ff9800"
-            loj_recete = f"• Erhaç görüşü {metar['visib_m']} m. Sis farları ve takip mesafesi protokolü uygulanmalıdır."
-        else:
-            loj_status, loj_border = "🟢 AÇIK GÜZERGAH", "#4caf50"
-            loj_recete = "• Ana arterlerde engel bulunmuyor. Şehirlerarası lojistik ve uçuşlar normal akışında."
-    
-        d1, d2, d3 = st.columns(3)
-        with d1:
-            st.markdown(f'<div class="directive-card" style="border-left: 4px solid {kayisi_border};"><strong style="color: #ffb74d;">🍑 Tarım (Kayısı)</strong><div style="font-weight:700; color:{kayisi_border}; font-size:0.85rem; margin:4px 0;">{kayisi_status}</div><div style="font-size:0.82rem; color:#cbd5e1;">{kayisi_recete}</div></div>', unsafe_allow_html=True)
-        with d2:
-            st.markdown(f'<div class="directive-card" style="border-left: 4px solid {santiye_border};"><strong style="color: #90caf9;">🏗️ Şantiye & Vinç</strong><div style="font-weight:700; color:{santiye_border}; font-size:0.85rem; margin:4px 0;">{santiye_status}</div><div style="font-size:0.82rem; color:#cbd5e1;">{santiye_recete}</div></div>', unsafe_allow_html=True)
-        with d3:
-            st.markdown(f'<div class="directive-card" style="border-left: 4px solid {loj_border};"><strong style="color: #a5d6a7;">🚛 Lojistik & Ulaşım</strong><div style="font-weight:700; color:{loj_border}; font-size:0.85rem; margin:4px 0;">{loj_status}</div><div style="font-size:0.82rem; color:#cbd5e1;">{loj_recete}</div></div>', unsafe_allow_html=True)
-
         st.write("")
         with st.expander("🔭 Uzun Vade (8–14. Günler) Olasılıksal Sinoptik Rejim & Risk Penceresi", expanded=False):
             st.caption(
