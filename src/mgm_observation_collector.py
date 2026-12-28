@@ -311,8 +311,8 @@ def save_snapshot(
         connection.close()
 
 
-def _fetch_malatya_fallback_servis_xml() -> bytes | None:
-    """SonDurumlarTumu.xml zaman aşımına uğrarsa resmi servis.mgm.gov.tr JSON API'sinden 16 Malatya istasyonunu çeker."""
+def _fetch_malatya_via_servis_json() -> bytes | None:
+    """Resmi servis.mgm.gov.tr JSON API'sinden 16 Malatya istasyonunu (yağış mm, kar cm, basınç dahil) çeker."""
     try:
         try:
             from src.locations import ACTIVE_LOCATIONS
@@ -378,9 +378,14 @@ def _fetch_malatya_fallback_servis_xml() -> bytes | None:
                     "Tarih": rasat_str,
                     "rasatT": rasat_str,
                     "yagis1Saat": str(item.get("yagis1Saat", "")),
+                    "yagis6Saat": str(item.get("yagis6Saat", "")),
+                    "yagis12Saat": str(item.get("yagis12Saat", "")),
                     "yagis24Saat": str(item.get("yagis24Saat", "")),
                     "karYukseklik": str(item.get("karYukseklik", "")),
                     "aktuelBasinc": str(item.get("aktuelBasinc", "")),
+                    "denizeIndirgenmisBasinc": str(item.get("denizeIndirgenmisBasinc", "")),
+                    "gorus": str(item.get("gorus", "")),
+                    "kapalilik": str(item.get("kapalilik", "")),
                     "_source": "servis_mgm_json",
                 }
                 for fk, fv in field_map.items():
@@ -391,19 +396,29 @@ def _fetch_malatya_fallback_servis_xml() -> bytes | None:
                 continue
 
         if fetched_cnt > 0:
-            print(f"[MGM Arşiv] Resmi servis.mgm.gov.tr JSON yedeğinden {fetched_cnt} Malatya istasyonu alındı.")
+            print(f"[MGM Arşiv] Birincil servis.mgm.gov.tr JSON kaynağından {fetched_cnt} Malatya istasyonu (yağış/kar/basınç dahil) alındı.")
             return ET.tostring(root, encoding="utf-8", xml_declaration=True)
     except Exception as err:
-        print(f"[MGM Arşiv] servis.mgm.gov.tr yedeği de başarısız: {err}")
+        print(f"[MGM Arşiv] servis.mgm.gov.tr uyarısı: {err}")
     return None
 
 
 def fetch_and_archive(db_path: Path) -> dict[str, Any] | None:
     print("MGM MALATYA HAM GÖZLEM ARŞİVİ")
-    print("Kaynak:", SOURCE_URL)
-    print("İşlem: yalnızca ili=MALATYA kayıtları ham biçimde saklanır.")
-    print("Not: birim, saat dilimi, -99 ve sıfır değerleri yorumlanmaz.\n")
+    print("Birincil Kaynak:", SERVIS_JSON_URL, "(Yedek:", SOURCE_URL, ")")
 
+    # 1. Birincil kaynak: resmi servis.mgm.gov.tr JSON (hızlı + yagis1Saat/yagis24Saat/karYukseklik/aktuelBasinc içerir)
+    servis_xml = _fetch_malatya_via_servis_json()
+    if servis_xml is not None:
+        return save_snapshot(
+            db_path,
+            servis_xml,
+            http_status=200,
+            last_modified=None,
+            etag="servis_mgm_json_primary",
+        )
+
+    # 2. Yedek kaynak: SonDurumlarTumu.xml
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; MetaCast-Malatya/1.0)",
         "Accept": "application/xml, text/xml, */*;q=0.8",
@@ -428,7 +443,7 @@ def fetch_and_archive(db_path: Path) -> dict[str, Any] | None:
             last_err = err
             response = None
             if attempt < 1:
-                print(f"[MGM Arşiv] XML deneme {attempt + 1}/2 başarısız ({err}), 5s bekleniyor...")
+                print(f"[MGM Arşiv] XML yedek deneme {attempt + 1}/2 başarısız ({err}), 5s bekleniyor...")
                 time.sleep(5)
 
     if response is not None:
@@ -440,17 +455,7 @@ def fetch_and_archive(db_path: Path) -> dict[str, Any] | None:
             etag=response.headers.get("ETag"),
         )
 
-    fallback_xml = _fetch_malatya_fallback_servis_xml()
-    if fallback_xml is not None:
-        return save_snapshot(
-            db_path,
-            fallback_xml,
-            http_status=200,
-            last_modified=None,
-            etag="servis_mgm_json_fallback",
-        )
-
-    raise last_err if last_err else RuntimeError("MGM XML ve servis.mgm.gov.tr yanıtı alınamadı")
+    raise last_err if last_err else RuntimeError("MGM servis.mgm.gov.tr ve XML yanıtı alınamadı")
 
 
 def main() -> int:
