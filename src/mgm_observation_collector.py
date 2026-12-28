@@ -28,7 +28,8 @@ from typing import Any
 import requests
 
 SOURCE_URL = "https://www.mgm.gov.tr/FTPDATA/analiz/SonDurumlarTumu.xml"
-REQUEST_TIMEOUT = (10, 30)
+SERVIS_JSON_URL = "https://servis.mgm.gov.tr/web/sondurumlar"
+REQUEST_TIMEOUT = (25, 60)
 MAX_RESPONSE_BYTES = 15_000_000
 PARSER_VERSION = "1.0.0"
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "metacast_logs.db"
@@ -310,6 +311,93 @@ def save_snapshot(
         connection.close()
 
 
+def _fetch_malatya_fallback_servis_xml() -> bytes | None:
+    """SonDurumlarTumu.xml zaman aşımına uğrarsa resmi servis.mgm.gov.tr JSON API'sinden 16 Malatya istasyonunu çeker."""
+    try:
+        try:
+            from src.locations import ACTIVE_LOCATIONS
+        except ImportError:
+            from locations import ACTIVE_LOCATIONS
+
+        servis_headers = {
+            "User-Agent": "Mozilla/5.0 (compatible; MetaCast-Malatya/1.0)",
+            "Origin": "https://www.mgm.gov.tr",
+            "Referer": "https://www.mgm.gov.tr/",
+            "Accept": "application/json",
+        }
+        root = ET.Element("SonDurumlar")
+        fetched_cnt = 0
+
+        for loc in ACTIVE_LOCATIONS.values():
+            staind = str(loc.mgm_feed_staind or "").strip()
+            if not staind:
+                continue
+            try:
+                r = requests.get(
+                    SERVIS_JSON_URL,
+                    params={"istno": staind},
+                    headers=servis_headers,
+                    timeout=(12, 20),
+                )
+                if r.status_code != 200:
+                    continue
+                items = r.json()
+                if not isinstance(items, list) or not items:
+                    continue
+                item = items[0]
+                t_val = item.get("sicaklik")
+                if t_val is None or float(t_val) <= -99:
+                    continue
+
+                vz = str(item.get("veriZamani") or "").strip()
+                rasat_str = ""
+                if vz:
+                    try:
+                        dt_u = datetime.fromisoformat(vz.replace("Z", "+00:00")).astimezone(timezone.utc)
+                        rasat_str = dt_u.strftime("%y%m%d%H%M")
+                    except Exception:
+                        rasat_str = ""
+
+                # servis.mgm.gov.tr ruzgarHiz birimi km/sa -> XML ws standardı olan m/s'ye dönüştür (ws = km/sa / 3.6)
+                rh_val = item.get("ruzgarHiz")
+                ws_mps = ""
+                if rh_val is not None and float(rh_val) > -99:
+                    ws_mps = str(round(float(rh_val) / 3.6, 2))
+
+                m_el = ET.SubElement(root, "Merkezler")
+                field_map = {
+                    "ili": "MALATYA",
+                    "ilcesi": loc.district or loc.display_name,
+                    "istadi": loc.display_name,
+                    "staind": staind,
+                    "tmp": str(t_val),
+                    "nem": str(item.get("nem")) if item.get("nem") is not None and float(item.get("nem")) > -99 else "-99",
+                    "ws": ws_mps or "-99",
+                    "wd": str(item.get("ruzgarYon")) if item.get("ruzgarYon") is not None and float(item.get("ruzgarYon")) > -99 else "-99",
+                    "Durum": str(item.get("hadiseKodu") or ""),
+                    "Tarih": rasat_str,
+                    "rasatT": rasat_str,
+                    "yagis1Saat": str(item.get("yagis1Saat", "")),
+                    "yagis24Saat": str(item.get("yagis24Saat", "")),
+                    "karYukseklik": str(item.get("karYukseklik", "")),
+                    "aktuelBasinc": str(item.get("aktuelBasinc", "")),
+                    "_source": "servis_mgm_json",
+                }
+                for fk, fv in field_map.items():
+                    ch = ET.SubElement(m_el, fk)
+                    ch.text = fv
+                fetched_cnt += 1
+            except Exception:
+                continue
+
+        if fetched_cnt > 0:
+            print(f"[MGM Arşiv] Resmi servis.mgm.gov.tr JSON yedeğinden {fetched_cnt} Malatya istasyonu alındı.")
+            return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    except Exception as err:
+        print(f"[MGM Arşiv] servis.mgm.gov.tr yedeği de başarısız: {err}")
+    return None
+
+
 def fetch_and_archive(db_path: Path) -> dict[str, Any] | None:
     print("MGM MALATYA HAM GÖZLEM ARŞİVİ")
     print("Kaynak:", SOURCE_URL)
@@ -323,7 +411,7 @@ def fetch_and_archive(db_path: Path) -> dict[str, Any] | None:
     }
     response = None
     last_err: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             response = requests.get(
                 SOURCE_URL,
@@ -339,21 +427,30 @@ def fetch_and_archive(db_path: Path) -> dict[str, Any] | None:
         except Exception as err:
             last_err = err
             response = None
-            if attempt < 2:
-                wait_s = 6 * (attempt + 1)
-                print(f"[MGM Arşiv] Deneme {attempt + 1}/3 başarısız ({err}), {wait_s}s bekleniyor...")
-                time.sleep(wait_s)
-    if response is None:
-        raise last_err if last_err else RuntimeError("MGM XML yanıtı alınamadı")
+            if attempt < 1:
+                print(f"[MGM Arşiv] XML deneme {attempt + 1}/2 başarısız ({err}), 5s bekleniyor...")
+                time.sleep(5)
 
-    result = save_snapshot(
-        db_path,
-        response.content,
-        http_status=response.status_code,
-        last_modified=response.headers.get("Last-Modified"),
-        etag=response.headers.get("ETag"),
-    )
-    return result
+    if response is not None:
+        return save_snapshot(
+            db_path,
+            response.content,
+            http_status=response.status_code,
+            last_modified=response.headers.get("Last-Modified"),
+            etag=response.headers.get("ETag"),
+        )
+
+    fallback_xml = _fetch_malatya_fallback_servis_xml()
+    if fallback_xml is not None:
+        return save_snapshot(
+            db_path,
+            fallback_xml,
+            http_status=200,
+            last_modified=None,
+            etag="servis_mgm_json_fallback",
+        )
+
+    raise last_err if last_err else RuntimeError("MGM XML ve servis.mgm.gov.tr yanıtı alınamadı")
 
 
 def main() -> int:
