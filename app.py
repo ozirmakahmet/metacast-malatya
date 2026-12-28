@@ -2819,6 +2819,45 @@ if mode == "Akademik Doğrulama Modu":
             else:
                 st.caption("Mekânsal-topoğrafik model bir sonraki eğitimde üretilecek.")
 
+    # Erhaç Yağış Fazı ML (phase_erhac.json) & 6 Uzman Hadise ML Karnesi
+    ph_p_path = os.path.join("models", "phase_erhac.json")
+    if os.path.exists(ph_p_path):
+        try:
+            with open(ph_p_path, "r", encoding="utf-8") as fph:
+                ph_d = json.load(fph)
+            if ph_d.get("active"):
+                st.success(
+                    f"❄️ **Erhaç Resmi METAR Yağış Fazı ML (Kar / KKY / Yağmur):** 🟢 Aktif • "
+                    f"**{ph_d.get('samples', 0)}** yağışlı METAR saati • "
+                    f"Kronolojik Kör Test Doğruluğu: **%{float(ph_d.get('val_accuracy', 0.0)) * 100:.1f}**"
+                )
+        except Exception:
+            pass
+
+    acad_specialists = acad_payload.get("specialist_models")
+    if isinstance(acad_specialists, dict) and acad_specialists:
+        sp_labels = {
+            "frost": "🧊 Don / Zirai Ayaz",
+            "snow": "❄️ Kar / Tipi",
+            "rain": "💧 Yağmur / Sağanak",
+            "fog": "🌫️ Sis / Enverziyon",
+            "storm": "💨 Fırtına",
+            "convective": "⚡ Oraj / Dolu",
+        }
+        sp_rows = []
+        for sk, slbl in sp_labels.items():
+            sd = acad_specialists.get(sk, {})
+            sm = sd.get("val_metrics", {})
+            sp_rows.append({
+                "Uzman Hadise ML": slbl,
+                "Durum": "🟢 Aktif (ML)" if sd.get("active") else f"🟡 Yedek ({sd.get('reason', 'CSI<0.25')})",
+                "2024 Yakalama (POD)": f"%{sm.get('pod', 0):.1f}" if sm else "-",
+                "2024 Yanlış Alarm (FAR)": f"%{sm.get('far', 0):.1f}" if sm else "-",
+                "2024 CSI": f"{sm.get('csi', 0):.3f}" if sm else "-",
+            })
+        with st.expander(f"🎯 {acad_loc.display_name} — 6 Uzman Hadise ML Karnesi (2024 Kör Test)", expanded=True):
+            st.dataframe(pd.DataFrame(sp_rows), use_container_width=True, hide_index=True)
+
     col_cm, col_chart = st.columns(2)
     with col_cm:
         st.markdown("<div style='font-size: 0.95rem; color: #90caf9; font-weight: bold; margin-bottom: 5px;'>📊 2024 Kör Test Karışıklık Matrisi</div>", unsafe_allow_html=True)
@@ -5235,6 +5274,7 @@ else:
         if _sel_phys_explain:
             st.info(f"**Saat {selected_time_str} Detaylı Fiziksel Gerekçe:** {_sel_phys_explain}")
 
+        _sp_active_set = set(ml_day.get("model_meta", {}).get("specialist_ml_active", []))
         ep_cols = st.columns(6)
         for ep_c, (ep_lbl, ep_key) in zip(
             ep_cols,
@@ -5248,7 +5288,8 @@ else:
             ],
         ):
             ep_val = float(event_probs_day[ep_key][safe_sel_h])
-            ep_c.metric(ep_lbl, f"%{ep_val:.0f}")
+            ep_src = "Uzman ML" if ep_key in _sp_active_set else "Fiziksel Model"
+            ep_c.metric(ep_lbl, f"%{ep_val:.0f}", delta=ep_src, delta_color="off")
 
         st.markdown("---")
         st.markdown(f"##### 🧠 Açıklanabilir Yapay Zekâ (XAI): {len(xai_meta_day)} Fiziksel Özelliğin Tam Karar Analizi")

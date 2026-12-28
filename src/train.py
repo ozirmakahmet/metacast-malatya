@@ -238,6 +238,72 @@ def build_features_and_labels(df: pd.DataFrame, lead_hours: int = 3) -> tuple[np
     return X, y, sample_weights, times_out
 
 
+def build_specialist_event_labels(df: pd.DataFrame, lead_hours: int = 3) -> dict[str, np.ndarray]:
+    """6 ayrı meteorolojik hadise (don, kar, yağmur, sis/enverziyon, fırtına, oraj/dolu) için t+1..t+3 etiketleri üretir."""
+    atm = extract_atmospheric_frame(df)
+    wb = atm["wet_bulb_c"]
+
+    raw_map = {
+        "frost": (atm["ec_t"] <= -1.5) | ((atm["ec_t"] <= 0.5) & (atm["effective_ir_cloud"] <= 35.0) & (atm["ec_w"] <= 12.0)),
+        "snow": (atm["snowfall"] >= 0.25) | ((atm["ec_p"] >= 0.4) & (wb <= 1.2)),
+        "rain": (atm["ec_p"] >= 0.5) & (wb > 1.2) & (atm["snowfall"] < 0.2),
+        "fog": (atm["dew_depression"] <= 1.6) & (atm["ec_w"] <= 11.0) & (atm["ec_p"] <= 0.15),
+        "storm": (atm["ec_g"] >= 45.0) & (atm["mountain_blockage"] < 0.70),
+        "convective": (atm["ec_p"] >= 2.0) & (atm["ec_g"] >= 32.0) & (atm["ec_t"] >= 4.0),
+    }
+
+    out: dict[str, np.ndarray] = {}
+    for ev_key, cond in raw_map.items():
+        s = pd.Series(np.asarray(cond, dtype=float))
+        y_lead = np.maximum.reduce([s.shift(-k).fillna(0.0).to_numpy() for k in range(1, lead_hours + 1)])
+        out[ev_key] = y_lead[:-lead_hours]
+    return out
+
+
+def train_specialist_event_models(
+    X_hist: np.ndarray,
+    df_hist: pd.DataFrame,
+    train_mask: np.ndarray,
+    val_mask: np.ndarray,
+    lead_hours: int = 3,
+) -> dict[str, dict[str, Any]]:
+    """Her istasyon için 6 ayrı olay uzman ML modelini eğitip 2024 tam yıl kör testinde sınar."""
+    labels_map = build_specialist_event_labels(df_hist, lead_hours=lead_hours)
+    X_tr = X_hist[train_mask]
+    X_va = X_hist[val_mask]
+    specialists: dict[str, dict[str, Any]] = {}
+
+    for ev_key, y_all in labels_map.items():
+        y_tr = y_all[train_mask]
+        y_va = y_all[val_mask]
+        pos_tr = int(np.sum(y_tr >= 0.5))
+        pos_va = int(np.sum(y_va >= 0.5))
+        if pos_tr < 30 or pos_va < 10:
+            specialists[ev_key] = {"active": False, "reason": f"rare_event (tr={pos_tr}, val2024={pos_va})"}
+            continue
+
+        pos_ratio = min(6.0, max(1.0, (len(y_tr) - pos_tr) / max(1, pos_tr) * 0.25))
+        w_sp = np.where(y_tr >= 0.5, pos_ratio, 1.0)
+        w_vec, b_val, m_vec, s_vec = train_weighted_logistic_regression(X_tr, y_tr, w_sp, lr=0.04, epochs=900)
+        p_tr = predict_probs_from_components(X_tr, w_vec, b_val, m_vec, s_vec, None)
+        thr_sp = find_optimal_threshold_probs(p_tr, y_tr)
+        p_va = predict_probs_from_components(X_va, w_vec, b_val, m_vec, s_vec, None)
+        met_sp = evaluate_probs_out_of_sample(p_va, y_va, threshold=thr_sp)
+
+        is_ok = float(met_sp.get("csi", 0.0)) >= 0.25
+        specialists[ev_key] = {
+            "active": is_ok,
+            "weights": np.round(w_vec, 6).tolist(),
+            "bias": round(float(b_val), 6),
+            "mean": np.round(m_vec, 6).tolist(),
+            "std": np.round(s_vec, 6).tolist(),
+            "threshold": round(float(thr_sp), 4),
+            "val_metrics": met_sp,
+        }
+
+    return specialists
+
+
 def _row_has_verified_hazard(
     obs_gust_kmh: float | None,
     obs_wind_kmh: float | None,
@@ -653,6 +719,7 @@ def save_weights_for_location(
     val_metrics: dict[str, Any],
     optimal_threshold: float,
     gbdt_spec: dict[str, Any] | None = None,
+    specialist_models: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     os.makedirs(MODELS_DIR, exist_ok=True)
     payload: dict[str, Any] = {
@@ -673,6 +740,8 @@ def save_weights_for_location(
     }
     if gbdt_spec:
         payload["gbdt_classifier"] = gbdt_spec
+    if specialist_models:
+        payload["specialist_models"] = specialist_models
 
     out_path = os.path.join(MODELS_DIR, f"weights_{location.key}.json")
     with open(out_path, "w", encoding="utf-8") as f:
@@ -742,6 +811,12 @@ def retrain_location_hazard(location: LocationConfig, lead_hours: int = 3) -> st
             chosen_metrics = metrics_hyb
             arch_tag = "Hybrid(LogReg+GBDT)-14F"
 
+    # Aday 3: 6 Ayrı Olay Uzman ML Modeli (Don, Kar, Yağmur, Sis/Enverziyon, Fırtına, Oraj/Dolu)
+    specialist_models = train_specialist_event_models(
+        X_hist, df_hist, train_mask, val_mask, lead_hours=lead_hours
+    )
+    active_sp_cnt = sum(1 for v in specialist_models.values() if v.get("active"))
+
     save_weights_for_location(
         location,
         weights,
@@ -753,10 +828,12 @@ def retrain_location_hazard(location: LocationConfig, lead_hours: int = 3) -> st
         val_metrics=chosen_metrics,
         optimal_threshold=chosen_thr,
         gbdt_spec=chosen_gbdt,
+        specialist_models=specialist_models,
     )
     return (
         f"{location.display_name} [{arch_tag}]: {len(X_train)} kayıt, {extra_logs} canlı "
-        f"({location.ground_truth_source}), eşik={chosen_thr:.2f}, 2024 CSI={chosen_metrics.get('csi', 0.0):.3f}"
+        f"({location.ground_truth_source}), eşik={chosen_thr:.2f}, 2024 CSI={chosen_metrics.get('csi', 0.0):.3f}, "
+        f"uzman_ML={active_sp_cnt}/6"
     )
 
 

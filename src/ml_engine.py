@@ -1326,6 +1326,26 @@ def predict_location_hourly(
     risk_pct = np.round(np.clip(final_prob * 100.0, 0.0, 99.9), 1)
     opt_thr_pct = round(float(hazard_payload.get("optimal_threshold", 0.40)) * 100.0, 1)
 
+    # 5b. 6 Ayrı Olay Uzman ML Modeli (aktif ve 2024 kör testini geçmişse fiziksel olasılığın yerini alır)
+    specialist_ml_active: list[str] = []
+    spec_models = hazard_payload.get("specialist_models")
+    if isinstance(spec_models, dict):
+        for ev_k in ("frost", "snow", "rain", "fog", "storm", "convective"):
+            sp = spec_models.get(ev_k)
+            if isinstance(sp, dict) and sp.get("active", False) and sp.get("weights"):
+                try:
+                    w_sp = np.asarray(sp["weights"], dtype=float)
+                    n_sp = len(w_sp)
+                    m_sp = np.asarray(sp["mean"], dtype=float)[:n_sp]
+                    s_sp = np.maximum(np.asarray(sp["std"], dtype=float)[:n_sp], 1e-8)
+                    b_sp = float(sp.get("bias", -2.0))
+                    X_sp_n = (X_haz_full[:, :n_sp] - m_sp) / s_sp
+                    p_sp = np.asarray(sigmoid(np.dot(X_sp_n, w_sp) + b_sp), dtype=float)
+                    event_probs[ev_k] = np.round(np.clip(p_sp * 100.0, 0.0, 99.9), 1)
+                    specialist_ml_active.append(ev_k)
+                except Exception:
+                    pass
+
     # 6. Tüm Özellikler İçin XAI Katkı Matrisi (n_hours x n_features)
     xai_contributions = X_haz_norm * weights[None, :]
     xai_meta = HAZARD_FEATURE_METADATA[:n_w]
@@ -1365,6 +1385,7 @@ def predict_location_hourly(
             "temp_ml_active": temp_ml_active,
             "wind_ml_active": wind_ml_active,
             "gust_ml_active": gust_ml_active,
+            "specialist_ml_active": specialist_ml_active,
             "numerical_metrics": (num_payload or {}).get("metrics", {}),
             "numerical_samples": (num_payload or {}).get("sample_counts", {}),
             "hazard_feature_count": n_w,
