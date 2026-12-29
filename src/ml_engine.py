@@ -1349,7 +1349,7 @@ def predict_location_hourly(
                         for tr_sp in sp_gbdt["trees"]:
                             g_raw += g_lr * eval_json_tree(tr_sp, X_haz_full[:, :g_n])
                         p_sp_g = np.asarray(sigmoid(g_raw), dtype=float)
-                        bw = float(sp_gbdt.get("blend_weight", 0.65))
+                        bw = float(sp_gbdt.get("blend_weight", 0.5))
                         p_sp = bw * p_sp_g + (1.0 - bw) * p_sp_lr
                     else:
                         p_sp = p_sp_lr

@@ -267,7 +267,7 @@ def train_specialist_event_models(
     val_mask: np.ndarray,
     lead_hours: int = 3,
 ) -> dict[str, dict[str, Any]]:
-    """Her istasyon için 6 ayrı olay uzman ML modelini (LogReg vs GBDT Hibrit) eğitip 2024 kör testinde sınar."""
+    """Her istasyon için 6 ayrı olay uzman ML modelini (LogReg vs 50/50 Hibrit vs Saf GBDT) eğitip 2024 kör testinde sınar."""
     labels_map = build_specialist_event_labels(df_hist, lead_hours=lead_hours)
     X_tr = X_hist[train_mask]
     X_va = X_hist[val_mask]
@@ -297,7 +297,7 @@ def train_specialist_event_models(
         chosen_met = met_lr
         arch_sp = "logreg"
 
-        # Aday 2: Sığ GBDT (kar/yağmur/oraj gibi doğrusal olmayan 'VE' kesişimlerini öğrenmek için)
+        # Aday 2 & 3: 50/50 Hibrit ve Saf GBDT (sabit keyfi karışım yok; 2024 kör testte en iyisi seçilir)
         if HAS_SKLEARN and len(y_tr) >= 500:
             try:
                 clf_sp = GradientBoostingClassifier(
@@ -311,30 +311,33 @@ def train_specialist_event_models(
                 clf_sp.fit(X_tr, (y_tr >= 0.5).astype(int), sample_weight=w_sp)
                 init_p = float(np.clip(np.average((y_tr >= 0.5).astype(float), weights=w_sp), 1e-4, 1.0 - 1e-4))
                 init_logit = float(np.log(init_p / (1.0 - init_p)))
-                gbdt_cand = {
-                    "n_features": int(X_tr.shape[1]),
-                    "init_logit": round(init_logit, 6),
-                    "learning_rate": 0.08,
-                    "blend_weight": 0.65,
-                    "trees": [serialize_sklearn_tree(est[0], max_depth=3) for est in clf_sp.estimators_],
-                }
-                p_tr_hyb = predict_probs_from_components(X_tr, w_vec, b_val, m_vec, s_vec, gbdt_cand)
-                thr_hyb = find_optimal_threshold_probs(p_tr_hyb, y_tr)
-                p_va_hyb = predict_probs_from_components(X_va, w_vec, b_val, m_vec, s_vec, gbdt_cand)
-                met_hyb = evaluate_probs_out_of_sample(p_va_hyb, y_va, threshold=thr_hyb)
+                base_trees = [serialize_sklearn_tree(est[0], max_depth=3) for est in clf_sp.estimators_]
 
-                if float(met_hyb.get("csi", 0.0)) > float(met_lr.get("csi", 0.0)) + 0.01 and float(met_hyb.get("brier", 1.0)) <= (
-                    float(met_lr.get("brier", 1.0)) + 0.005
-                ):
-                    chosen_gbdt = gbdt_cand
-                    chosen_thr = thr_hyb
-                    chosen_met = met_hyb
-                    arch_sp = "hybrid_gbdt"
+                for cand_bw, cand_arch in ((0.5, "hybrid_50_50"), (1.0, "gbdt_pure")):
+                    gbdt_cand = {
+                        "n_features": int(X_tr.shape[1]),
+                        "init_logit": round(init_logit, 6),
+                        "learning_rate": 0.08,
+                        "blend_weight": cand_bw,
+                        "trees": base_trees,
+                    }
+                    p_tr_c = predict_probs_from_components(X_tr, w_vec, b_val, m_vec, s_vec, gbdt_cand)
+                    thr_c = find_optimal_threshold_probs(p_tr_c, y_tr)
+                    p_va_c = predict_probs_from_components(X_va, w_vec, b_val, m_vec, s_vec, gbdt_cand)
+                    met_c = evaluate_probs_out_of_sample(p_va_c, y_va, threshold=thr_c)
+
+                    if float(met_c.get("csi", 0.0)) > float(chosen_met.get("csi", 0.0)) + 0.005 and float(met_c.get("brier", 1.0)) <= (
+                        float(met_lr.get("brier", 1.0)) + 0.005
+                    ):
+                        chosen_gbdt = gbdt_cand
+                        chosen_thr = thr_c
+                        chosen_met = met_c
+                        arch_sp = cand_arch
             except Exception:
                 pass
 
-        # Sıkı güvenilirlik kilidi: 2024 kör testinde CSI >= 0.30 şartı
-        is_ok = float(chosen_met.get("csi", 0.0)) >= 0.30
+        # WMO/ECMWF Çift Güvenilirlik Kilidi: 2024 kör testinde CSI >= 0.30 VE Brier Skill Score (BSS) > 0.10
+        is_ok = float(chosen_met.get("csi", 0.0)) >= 0.30 and float(chosen_met.get("bss", 0.0)) > 0.10
         sp_entry: dict[str, Any] = {
             "active": is_ok,
             "arch": arch_sp,
@@ -739,6 +742,9 @@ def evaluate_probs_out_of_sample(probs: np.ndarray, y_val: np.ndarray, threshold
     tn = int(np.sum((preds == 0) & (y_true == 0)))
 
     brier = float(np.mean((probs - y_true) ** 2))
+    clim_p = float(np.mean(y_true))
+    brier_clim = float(np.mean((clim_p - y_true) ** 2))
+    bss = (1.0 - brier / brier_clim) if brier_clim > 1e-8 else 0.0
     pod = (tp / (tp + fn) * 100.0) if (tp + fn) > 0 else 0.0
     far = (fp / (tp + fp) * 100.0) if (tp + fp) > 0 else 0.0
     csi = (tp / (tp + fp + fn)) if (tp + fp + fn) > 0 else 0.0
@@ -749,6 +755,7 @@ def evaluate_probs_out_of_sample(probs: np.ndarray, y_val: np.ndarray, threshold
         "fn": fn,
         "tp": tp,
         "brier": round(brier, 4),
+        "bss": round(bss, 4),
         "pod": round(pod, 1),
         "far": round(far, 1),
         "csi": round(csi, 3),
