@@ -267,7 +267,7 @@ def train_specialist_event_models(
     val_mask: np.ndarray,
     lead_hours: int = 3,
 ) -> dict[str, dict[str, Any]]:
-    """Her istasyon için 6 ayrı olay uzman ML modelini eğitip 2024 tam yıl kör testinde sınar."""
+    """Her istasyon için 6 ayrı olay uzman ML modelini (LogReg vs GBDT Hibrit) eğitip 2024 kör testinde sınar."""
     labels_map = build_specialist_event_labels(df_hist, lead_hours=lead_hours)
     X_tr = X_hist[train_mask]
     X_va = X_hist[val_mask]
@@ -284,22 +284,70 @@ def train_specialist_event_models(
 
         pos_ratio = min(6.0, max(1.0, (len(y_tr) - pos_tr) / max(1, pos_tr) * 0.25))
         w_sp = np.where(y_tr >= 0.5, pos_ratio, 1.0)
-        w_vec, b_val, m_vec, s_vec = train_weighted_logistic_regression(X_tr, y_tr, w_sp, lr=0.04, epochs=900)
-        p_tr = predict_probs_from_components(X_tr, w_vec, b_val, m_vec, s_vec, None)
-        thr_sp = find_optimal_threshold_probs(p_tr, y_tr)
-        p_va = predict_probs_from_components(X_va, w_vec, b_val, m_vec, s_vec, None)
-        met_sp = evaluate_probs_out_of_sample(p_va, y_va, threshold=thr_sp)
 
-        is_ok = float(met_sp.get("csi", 0.0)) >= 0.25
-        specialists[ev_key] = {
+        # Aday 1: L2 Lojistik Regresyon
+        w_vec, b_val, m_vec, s_vec = train_weighted_logistic_regression(X_tr, y_tr, w_sp, lr=0.04, epochs=900)
+        p_tr_lr = predict_probs_from_components(X_tr, w_vec, b_val, m_vec, s_vec, None)
+        thr_lr = find_optimal_threshold_probs(p_tr_lr, y_tr)
+        p_va_lr = predict_probs_from_components(X_va, w_vec, b_val, m_vec, s_vec, None)
+        met_lr = evaluate_probs_out_of_sample(p_va_lr, y_va, threshold=thr_lr)
+
+        chosen_gbdt = None
+        chosen_thr = thr_lr
+        chosen_met = met_lr
+        arch_sp = "logreg"
+
+        # Aday 2: Sığ GBDT (kar/yağmur/oraj gibi doğrusal olmayan 'VE' kesişimlerini öğrenmek için)
+        if HAS_SKLEARN and len(y_tr) >= 500:
+            try:
+                clf_sp = GradientBoostingClassifier(
+                    n_estimators=45,
+                    learning_rate=0.08,
+                    max_depth=3,
+                    min_samples_leaf=25,
+                    subsample=0.8,
+                    random_state=42,
+                )
+                clf_sp.fit(X_tr, (y_tr >= 0.5).astype(int), sample_weight=w_sp)
+                init_p = float(np.clip(np.average((y_tr >= 0.5).astype(float), weights=w_sp), 1e-4, 1.0 - 1e-4))
+                init_logit = float(np.log(init_p / (1.0 - init_p)))
+                gbdt_cand = {
+                    "n_features": int(X_tr.shape[1]),
+                    "init_logit": round(init_logit, 6),
+                    "learning_rate": 0.08,
+                    "blend_weight": 0.65,
+                    "trees": [serialize_sklearn_tree(est[0], max_depth=3) for est in clf_sp.estimators_],
+                }
+                p_tr_hyb = predict_probs_from_components(X_tr, w_vec, b_val, m_vec, s_vec, gbdt_cand)
+                thr_hyb = find_optimal_threshold_probs(p_tr_hyb, y_tr)
+                p_va_hyb = predict_probs_from_components(X_va, w_vec, b_val, m_vec, s_vec, gbdt_cand)
+                met_hyb = evaluate_probs_out_of_sample(p_va_hyb, y_va, threshold=thr_hyb)
+
+                if float(met_hyb.get("csi", 0.0)) > float(met_lr.get("csi", 0.0)) + 0.01 and float(met_hyb.get("brier", 1.0)) <= (
+                    float(met_lr.get("brier", 1.0)) + 0.005
+                ):
+                    chosen_gbdt = gbdt_cand
+                    chosen_thr = thr_hyb
+                    chosen_met = met_hyb
+                    arch_sp = "hybrid_gbdt"
+            except Exception:
+                pass
+
+        # Sıkı güvenilirlik kilidi: 2024 kör testinde CSI >= 0.30 şartı
+        is_ok = float(chosen_met.get("csi", 0.0)) >= 0.30
+        sp_entry: dict[str, Any] = {
             "active": is_ok,
+            "arch": arch_sp,
             "weights": np.round(w_vec, 6).tolist(),
             "bias": round(float(b_val), 6),
             "mean": np.round(m_vec, 6).tolist(),
             "std": np.round(s_vec, 6).tolist(),
-            "threshold": round(float(thr_sp), 4),
-            "val_metrics": met_sp,
+            "threshold": round(float(chosen_thr), 4),
+            "val_metrics": chosen_met,
         }
+        if chosen_gbdt is not None and is_ok:
+            sp_entry["gbdt"] = chosen_gbdt
+        specialists[ev_key] = sp_entry
 
     return specialists
 

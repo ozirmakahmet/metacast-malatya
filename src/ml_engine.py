@@ -1340,7 +1340,19 @@ def predict_location_hourly(
                     s_sp = np.maximum(np.asarray(sp["std"], dtype=float)[:n_sp], 1e-8)
                     b_sp = float(sp.get("bias", -2.0))
                     X_sp_n = (X_haz_full[:, :n_sp] - m_sp) / s_sp
-                    p_sp = np.asarray(sigmoid(np.dot(X_sp_n, w_sp) + b_sp), dtype=float)
+                    p_sp_lr = np.asarray(sigmoid(np.dot(X_sp_n, w_sp) + b_sp), dtype=float)
+                    sp_gbdt = sp.get("gbdt")
+                    if isinstance(sp_gbdt, dict) and sp_gbdt.get("trees"):
+                        g_n = int(sp_gbdt.get("n_features", n_sp))
+                        g_raw = np.full(X_haz_full.shape[0], float(sp_gbdt.get("init_logit", 0.0)), dtype=float)
+                        g_lr = float(sp_gbdt.get("learning_rate", 0.08))
+                        for tr_sp in sp_gbdt["trees"]:
+                            g_raw += g_lr * eval_json_tree(tr_sp, X_haz_full[:, :g_n])
+                        p_sp_g = np.asarray(sigmoid(g_raw), dtype=float)
+                        bw = float(sp_gbdt.get("blend_weight", 0.65))
+                        p_sp = bw * p_sp_g + (1.0 - bw) * p_sp_lr
+                    else:
+                        p_sp = p_sp_lr
                     event_probs[ev_k] = np.round(np.clip(p_sp * 100.0, 0.0, 99.9), 1)
                     specialist_ml_active.append(ev_k)
                 except Exception:
