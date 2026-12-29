@@ -2847,16 +2847,24 @@ if mode == "Akademik Doğrulama Modu":
             "storm": "💨 Fırtına",
             "convective": "⚡ Oraj / Dolu",
         }
+        sp_arch_labels = {
+            "logreg": "Lojistik Reg.",
+            "hybrid_50_50": "50/50 Hibrit",
+            "gbdt_pure": "Saf GBDT",
+            "hybrid_gbdt": "Hibrit GBDT",
+        }
         sp_rows = []
         for sk, slbl in sp_labels.items():
             sd = acad_specialists.get(sk, {})
             sm = sd.get("val_metrics", {})
+            arch_disp = sp_arch_labels.get(str(sd.get("arch", "logreg")), str(sd.get("arch", "LogReg")))
             sp_rows.append({
                 "Uzman Hadise ML": slbl,
-                "Durum": "🟢 Aktif (ML)" if sd.get("active") else f"🟡 Yedek ({sd.get('reason', 'CSI<0.25')})",
+                "Durum": f"🟢 Aktif ({arch_disp})" if sd.get("active") else f"🟡 Yedek ({sd.get('reason', 'CSI<0.30 / BSS≤0.10')})",
                 "2024 Yakalama (POD)": f"%{sm.get('pod', 0):.1f}" if sm else "-",
                 "2024 Yanlış Alarm (FAR)": f"%{sm.get('far', 0):.1f}" if sm else "-",
                 "2024 CSI": f"{sm.get('csi', 0):.3f}" if sm else "-",
+                "2024 BSS": f"{sm.get('bss', 0):+.3f}" if (sm and "bss" in sm) else "-",
             })
         with st.expander(f"🎯 {acad_loc.display_name} — 6 Uzman Hadise ML Karnesi (2024 Kör Test)", expanded=True):
             st.dataframe(pd.DataFrame(sp_rows), use_container_width=True, hide_index=True)
