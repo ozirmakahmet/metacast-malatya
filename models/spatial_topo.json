@@ -1,19 +1,19 @@
 {
   "active": true,
-  "updated_at": "2026-12-29 23:26",
+  "updated_at": "2026-12-31 23:50",
   "pair_samples": 6938,
-  "wind_pair_samples": 1389,
-  "pair_mae_c": 1.489,
+  "wind_pair_samples": 1384,
+  "pair_mae_c": 1.487,
   "temp_coefs": {
-    "d_elev_100m": -0.3665,
-    "d_tpi_10m_x_clear_night": 0.2703,
+    "d_elev_100m": -0.3691,
+    "d_tpi_10m_x_clear_night": 0.2698,
     "d_southness_x_clear_day": 0.0,
     "d_dam_prox_x_night": 1.6,
     "d_elev_100m_x_inversion": 0.0,
     "d_tpi_10m_x_inversion": 0.0
   },
   "wind_coefs": {
-    "d_elev_100m": 0.0165,
+    "d_elev_100m": 0.0161,
     "d_tpi_10m": 0.0096
   },
   "station_profiles": {
