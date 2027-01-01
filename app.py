@@ -1345,12 +1345,28 @@ st.markdown(
     max-width: 98% !important;
 }
 div[data-testid="stMetricValue"] {
-    font-size: 1.38rem !important;
+    font-size: 1.32rem !important;
     font-weight: 700 !important;
-    white-space: nowrap !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
+    word-break: break-word !important;
+    line-height: 1.25 !important;
+}
+div[data-testid="stMetricValue"] > div,
+div[data-testid="stMetricLabel"],
+div[data-testid="stMetricLabel"] p,
+div[data-testid="stMetricLabel"] div,
+div[data-testid="stMetricDelta"],
+div[data-testid="stMetricDelta"] div {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
+    word-break: break-word !important;
+    line-height: 1.28 !important;
 }
 div[data-testid="stMetricLabel"] {
-    font-size: 0.82rem !important;
+    font-size: 0.80rem !important;
     color: #94a3b8 !important;
 }
 .alert-strip {
@@ -4118,13 +4134,14 @@ else:
     
     cmd_c1, cmd_c2, cmd_c3, cmd_c4, cmd_c5 = st.columns([1.25, 1.35, 1.15, 1.15, 1.1])
     
+    _clean_loc_lbl = active_location_name.split(" (")[0].replace("📡 MGM İstasyonu • ", "").strip()
     with cmd_c1:
         card1_temp = round(mod_temp_now, 1)
         card1_gust = round(mod_gust_now, 1)
         card1_rh = float(ml_day["rh_pct"][cur_idx]) if len(ml_day["rh_pct"]) > cur_idx else (metar.get("rh_pct") or 50.0)
         card1_feels = calculate_feels_like(card1_temp, card1_gust, card1_rh)
         st.metric(
-            label=f"📍 {active_location_name.split(' (')[0]} (ML Tahmin)",
+            label=f"📍 {_clean_loc_lbl} (ML Tahmin)",
             value=f"{card1_temp}°C" if card1_temp is not None else "--",
             delta=f"Hamle: {card1_gust} km/s",
             delta_color="off",
@@ -4155,7 +4172,7 @@ else:
             dist_pres_now = round(mod_pres_now, 1)
             dist_rh_now = int(round(float(ml_day["rh_pct"][cur_idx]))) if len(ml_day["rh_pct"]) > cur_idx else 60
             st.metric(
-                label=f"🧭 {active_location_name.split(' (')[0]} Atmosfer",
+                label=f"🧭 {_clean_loc_lbl} Atmosfer",
                 value=f"{dist_pres_now} hPa",
                 delta=f"Bağıl Nem: %{dist_rh_now}",
                 delta_color="off",
@@ -4784,7 +4801,7 @@ else:
                             <span style="color: rgba(255,255,255,0.2); font-size: 0.9rem;">/</span>
                             <span title="Gece" style="font-size: 1.25rem;">{night_icon}</span>
                         </div>
-                        <div style="font-size: 0.70rem; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 5px;">{day_desc}</div>
+                        <div style="font-size: 0.70rem; color: #cbd5e1; white-space: normal; word-break: break-word; line-height: 1.25; min-height: 2.1em; margin-bottom: 5px;">{day_desc}</div>
                         <div style="font-size: 0.95rem; font-weight: 800;">
                             <span style="color: #ffb74d;">{t_max_v}°</span> <span style="color: #64748b;">/</span> <span style="color: #64b5f6;">{t_min_v}°</span>
                         </div>
@@ -4924,7 +4941,7 @@ else:
                     f'border: 1.5px solid {item["color"]}; border-radius: 12px; padding: 12px 6px; text-align: center;">'
                     f'<div style="font-size: 0.88rem; font-weight: 800; color: {item["color"]};">{item["time"]}</div>'
                     f'<div style="font-size: 1.8rem; margin: 4px 0;">{item["icon"]}</div>'
-                    f'<div style="font-size: 0.82rem; font-weight: 800; color: #ffffff; white-space: nowrap;">{item["title"]}</div>'
+                    f'<div style="font-size: 0.82rem; font-weight: 800; color: #ffffff; white-space: normal; word-break: break-word;">{item["title"]}</div>'
                     f'<div style="font-size: 0.70rem; font-weight: 700; color: {item["color"]};">{item["desc"]}</div>'
                     f"</div>"
                 )
@@ -4942,7 +4959,7 @@ else:
                     f'<div style="font-size: 0.86rem; font-weight: 800; color: {time_color};">{time_label}</div>'
                     f'<div style="font-size: 1.8rem; margin: 2px 0;">{item["icon"]}</div>'
                     f'<div style="font-size: 1.15rem; font-weight: 800; color: #ffffff;">{item["temp"]}</div>'
-                    f'<div style="font-size: 0.70rem; color: #b0bec5; margin-bottom: 4px; white-space: nowrap;">{item["desc"]}</div>'
+                    f'<div style="font-size: 0.70rem; color: #b0bec5; margin-bottom: 4px; white-space: normal; word-break: break-word; line-height: 1.2;">{item["desc"]}</div>'
                     f'<div style="font-size: 0.72rem; font-weight: 800; color: {pop_color};">💧 %{item["pop"]}</div>'
                     f"{precip_sub}"
                     f"</div>"
