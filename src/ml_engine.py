@@ -610,6 +610,74 @@ def eval_json_regressor(model_spec: dict[str, Any], X: np.ndarray) -> np.ndarray
     return np.clip(pred, -clip_lim, clip_lim)
 
 
+def eval_deep_temp_gru_numpy(
+    X: np.ndarray,
+    npz_path: str,
+    meta: dict[str, Any],
+) -> np.ndarray:
+    """PyTorch 1D-CNN + GRU modelini harici derin öğrenme kütüphanesi gerektirmeden saf NumPy ile çalıştırır."""
+    n_rows = int(X.shape[0])
+    if n_rows == 0 or not os.path.exists(npz_path):
+        return np.zeros(n_rows, dtype=float)
+
+    seq_len = int(meta.get("seq_len", 24))
+    n_feat = int(meta.get("n_features", X.shape[1]))
+    clip_abs = float(meta.get("clip_abs", 7.5))
+
+    w = np.load(npz_path)
+    feat_mean = w["feat_mean"].astype(np.float64)
+    feat_std = np.maximum(w["feat_std"].astype(np.float64), 1e-6)
+    conv_w = w["conv1_w"].astype(np.float64)      # (H, F, 3)
+    conv_b = w["conv1_b"].astype(np.float64)      # (H,)
+    w_ih = w["gru_w_ih"].astype(np.float64)       # (3H, H)
+    w_hh = w["gru_w_hh"].astype(np.float64)       # (3H, H)
+    b_ih = w["gru_b_ih"].astype(np.float64)       # (3H,)
+    b_hh = w["gru_b_hh"].astype(np.float64)       # (3H,)
+    fc_w = w["fc_w"].astype(np.float64)           # (1, H)
+    fc_b = float(w["fc_b"].flat[0])
+
+    h_dim = int(conv_w.shape[0])
+    X_norm = (X[:, :n_feat].astype(np.float64) - feat_mean) / feat_std
+
+    preds = np.zeros(n_rows, dtype=np.float64)
+    w_k0 = conv_w[:, :, 0].T
+    w_k1 = conv_w[:, :, 1].T
+    w_k2 = conv_w[:, :, 2].T
+    w_ih_t = w_ih.T
+    w_hh_t = w_hh.T
+
+    for idx in range(n_rows):
+        if idx + 1 >= seq_len:
+            seq = X_norm[idx + 1 - seq_len : idx + 1]
+        else:
+            pad_head = np.repeat(X_norm[0:1], seq_len - (idx + 1), axis=0)
+            seq = np.vstack([pad_head, X_norm[: idx + 1]])
+
+        # Sol tarafa 2 sıfır padding ile tam nedensel Conv1d (kernel=3) + ReLU
+        seq_pad = np.vstack([np.zeros((2, n_feat), dtype=np.float64), seq])
+        conv_out = np.maximum(
+            0.0,
+            seq_pad[0:seq_len] @ w_k0
+            + seq_pad[1 : seq_len + 1] @ w_k1
+            + seq_pad[2 : seq_len + 2] @ w_k2
+            + conv_b,
+        )
+
+        # PyTorch nn.GRU birebir kapı denklemleri (r, z, n)
+        h = np.zeros(h_dim, dtype=np.float64)
+        for t_s in range(seq_len):
+            gi = conv_out[t_s] @ w_ih_t + b_ih
+            gh = h @ w_hh_t + b_hh
+            r_g = 1.0 / (1.0 + np.exp(-np.clip(gi[:h_dim] + gh[:h_dim], -25.0, 25.0)))
+            z_g = 1.0 / (1.0 + np.exp(-np.clip(gi[h_dim : 2 * h_dim] + gh[h_dim : 2 * h_dim], -25.0, 25.0)))
+            n_g = np.tanh(gi[2 * h_dim :] + r_g * gh[2 * h_dim :])
+            h = (1.0 - z_g) * n_g + z_g * h
+
+        preds[idx] = float(h @ fc_w[0] + fc_b)
+
+    return np.clip(preds, -clip_abs, clip_abs)
+
+
 def _load_json_if_exists(path: str) -> dict[str, Any] | None:
     if not os.path.exists(path):
         return None
@@ -1229,15 +1297,31 @@ def predict_location_hourly(
     nwp_base_gust = np.where(g_spr > 8.0, 0.70 * g_med + 0.30 * g_mean, g_mean)
 
     temp_ml_active = False
+    temp_ml_arch = "nwp_fallback"
     wind_ml_active = False
     gust_ml_active = False
 
-    if num_payload and num_payload.get("temp_model", {}).get("active", False):
+    # Öncelik 1: Aktif Derin Öğrenme (1D-CNN + GRU) Şampiyonu varsa onu kullan
+    deep_meta_path = os.path.join(MODELS_DIR, f"deep_temp_{resolved_loc.key}_meta.json")
+    deep_npz_path = os.path.join(MODELS_DIR, f"deep_temp_{resolved_loc.key}.npz")
+    deep_meta = _load_json_if_exists(deep_meta_path)
+    if deep_meta and deep_meta.get("active", False) and os.path.exists(deep_npz_path):
+        try:
+            X_num_t = build_numerical_temp_matrix(atm)
+            delta_t_deep = eval_deep_temp_gru_numpy(X_num_t, deep_npz_path, deep_meta)
+            pred_temp = np.round(atm["ec_t"] + delta_t_deep, 1)
+            temp_ml_active = True
+            temp_ml_arch = "deep_1dcnn_gru"
+        except Exception:
+            temp_ml_active = False
+
+    if not temp_ml_active and num_payload and num_payload.get("temp_model", {}).get("active", False):
         X_num_t = build_numerical_temp_matrix(atm)
         delta_t_ml = eval_json_regressor(num_payload["temp_model"], X_num_t)
         pred_temp = np.round(atm["ec_t"] + delta_t_ml, 1)
         temp_ml_active = True
-    else:
+        temp_ml_arch = str(num_payload["temp_model"].get("model_type", "mos_ml"))
+    elif not temp_ml_active:
         rad_cool = atm["effective_clear_night"] * 0.9
         pred_temp = np.round(nwp_base_temp - rad_cool, 1)
 
@@ -1395,6 +1479,7 @@ def predict_location_hourly(
             "resolved_location_name": resolved_loc.display_name,
             "proxy_distance_km": proxy_dist_km,
             "temp_ml_active": temp_ml_active,
+            "temp_ml_arch": temp_ml_arch,
             "wind_ml_active": wind_ml_active,
             "gust_ml_active": gust_ml_active,
             "specialist_ml_active": specialist_ml_active,
