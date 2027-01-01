@@ -1344,28 +1344,25 @@ st.markdown(
     padding-bottom: 2.5rem !important;
     max-width: 98% !important;
 }
-div[data-testid="stMetricValue"] {
+[data-testid="stMetricValue"] {
     font-size: 1.32rem !important;
     font-weight: 700 !important;
+}
+[data-testid="stMetricLabel"],
+[data-testid="stMetricLabel"] *,
+[data-testid="stMetricValue"],
+[data-testid="stMetricValue"] *,
+[data-testid="stMetricDelta"],
+[data-testid="stMetricDelta"] * {
     white-space: normal !important;
     overflow: visible !important;
-    text-overflow: unset !important;
+    text-overflow: clip !important;
     word-break: break-word !important;
-    line-height: 1.25 !important;
+    overflow-wrap: anywhere !important;
+    line-height: 1.26 !important;
+    max-width: none !important;
 }
-div[data-testid="stMetricValue"] > div,
-div[data-testid="stMetricLabel"],
-div[data-testid="stMetricLabel"] p,
-div[data-testid="stMetricLabel"] div,
-div[data-testid="stMetricDelta"],
-div[data-testid="stMetricDelta"] div {
-    white-space: normal !important;
-    overflow: visible !important;
-    text-overflow: unset !important;
-    word-break: break-word !important;
-    line-height: 1.28 !important;
-}
-div[data-testid="stMetricLabel"] {
+[data-testid="stMetricLabel"] {
     font-size: 0.80rem !important;
     color: #94a3b8 !important;
 }
@@ -4149,21 +4146,28 @@ else:
         st.caption(f"Rakım: **{f'{dist_elev} m' if dist_elev is not None else 'Veri yok'}** | Hissedilen: **{card1_feels}°C**")
 
     with cmd_c2:
+        _mgm_is_fresh = False
         if matched_mgm_obs and matched_mgm_obs.get("temp") is not None:
+            _rdt_u = matched_mgm_obs.get("rasat_dt_utc")
+            if _rdt_u is not None:
+                _age_h = (datetime.now(timezone.utc) - _rdt_u).total_seconds() / 3600.0
+                _mgm_is_fresh = _age_h <= 4.0
+        if matched_mgm_obs and matched_mgm_obs.get("temp") is not None and (_mgm_is_fresh or resolved_loc.key != "erhac"):
             mgm_w_txt = f"{matched_mgm_obs['wind_kmh']:.1f} km/s" if matched_mgm_obs.get("wind_kmh") is not None else "Rüzgâr yok"
             mgm_h_txt = f"Nem %{matched_mgm_obs['humidity']:.0f}" if matched_mgm_obs.get("humidity") is not None else ""
+            _mgm_tag = "Canlı MGM" if _mgm_is_fresh else "Son MGM Kaydı"
             st.metric(
-                label=f"📡 {matched_mgm_obs['station_name']} (Canlı MGM)",
+                label=f"📡 {matched_mgm_obs['station_name']} ({_mgm_tag})",
                 value=f"{matched_mgm_obs['temp']:.1f}°C",
                 delta=f"{mgm_w_txt} • {mgm_h_txt}".strip(" •"),
                 delta_color="off",
             )
             st.caption(f"Rasat: **{matched_mgm_obs['rasat_time']}**")
-        elif dist_tag in ("merkez", "erhac"):
+        elif dist_tag in ("merkez", "erhac") or resolved_loc.key == "erhac":
             st.metric(
-                label="📡 Erhaç (LTAT) İstasyonu",
-                value=f"{obs_gust} km/s" if obs_gust is not None else "Veri Yok",
-                delta=f"{int(obs_pres)} hPa • Nem {rh_display}" if obs_pres else f"Nem {rh_display}",
+                label="📡 Erhaç (LTAT) Canlı METAR",
+                value=f"{obs_temp:.1f}°C" if obs_temp is not None else (f"{obs_gust} km/s" if obs_gust is not None else "Veri Yok"),
+                delta=f"Hamle: {obs_gust} km/s • Nem {rh_display}" if obs_gust is not None else f"Nem {rh_display}",
                 delta_color="off",
                 help=f"Ham METAR: {metar['raw']}",
             )
