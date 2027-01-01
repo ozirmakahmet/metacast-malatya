@@ -2754,7 +2754,7 @@ if mode == "Akademik Doğrulama Modu":
     <div class="benchmark-box">
         <h5 style="margin: 0 0 6px 0; color: #90caf9;">🗓️ {acad_loc.display_name} Modeli Nasıl Eğitildi ve Test Edildi?</h5>
         <div style="font-size: 0.88rem; line-height: 1.55; color: #eceff1;">
-- <strong>Eğitim Kümesi:</strong> <code>2020–2023 + 2025–2026</code> yerel arşiv + bu istasyona ait <strong>{acad_live_cnt} gerçek saha gözlemi</strong> (toplam <strong>{acad_tot_cnt:,}</strong> saat).<br>
+- <strong>Eğitim Kümesi:</strong> <code>2020–2023 + 2025–{datetime.now(TR_TZ).year}</code> yerel arşiv + bu istasyona ait <strong>{acad_live_cnt} gerçek saha gözlemi</strong> (toplam <strong>{acad_tot_cnt:,}</strong> saat).<br>
 - <strong>Sızıntısız Kör Test:</strong> Eğitimde hiç görülmeyen <code>01.01.2024 – 31.12.2024</code> (8.784 saat, yıl sınırlarında ±3s tamponlu) tam yıl performansı.<br>
 - <strong>Aktif Mimari:</strong> <code>{len(acad_weights)} Fiziksel Öznitelik • {has_gbdt_flag} • Karar Eşiği: %{acad_thr_pct:.1f}</code>
         </div>
@@ -3224,11 +3224,11 @@ if mode == "Zirai Kayısı Meteorolojisi":
                 hrs_to_rain = int(wet_rel[0])
                 min_rain_wait_d = hrs_to_rain if min_rain_wait_d is None else min(min_rain_wait_d, hrs_to_rain)
                 reasons.append(f"{hrs_to_rain}s sonra yağış")
-            # 2. Sıcaklık
+            # 2. Sıcaklık (seçili dönemin resmi tarım meteorolojisi eşiği)
             if ag_temps[hi] < prof["min_t"]:
-                reasons.append("Soğuk (<5°C)")
+                reasons.append(f"Soğuk (<{prof['min_t']:.0f}°C)")
             elif ag_temps[hi] > prof["max_t"]:
-                reasons.append("Aşırı sıcak")
+                reasons.append(f"Aşırı sıcak (>{prof['max_t']:.0f}°C)")
             # 3. Sonraki 12 saatte don riski
             frz_end = min(n_ag, hi + 12)
             if float(np.min(ag_temps[hi:frz_end])) <= prof["min_next12_t"]:
