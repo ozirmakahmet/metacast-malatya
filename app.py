@@ -4751,9 +4751,41 @@ else:
             else:
                 return ("☀️", "Açık / Güneşli") if is_day else ("🌙", "Açık / Gece")
     
+        def _summarize_ml_events_for_indices(indices: list[int], is_day: bool) -> tuple[str, str] | None:
+            if not indices:
+                return None
+            ev_list = [str(ml_full["event_labels"][i]) for i in indices if i < len(ml_full["event_labels"])]
+            if not ev_list:
+                return None
+            has_fzra = any("Donan Yağmur" in e for e in ev_list)
+            has_conv = any(("Dolu" in e or "Gök Gürültülü" in e) for e in ev_list)
+            has_sleet = any("Karla Karışık" in e for e in ev_list)
+            has_snow = any(("Kar" in e and "Karla Karışık" not in e) for e in ev_list)
+            has_heavy_rain = any("Kuvvetli Sağanak" in e for e in ev_list)
+            has_rain = any(("Yağmur" in e and "Donan" not in e and "Karla Karışık" not in e) for e in ev_list)
+            has_fog = any(("Sis" in e or "Kırağı" in e) for e in ev_list)
+
+            if has_fzra:
+                return "🧊", "Donan Yağmur"
+            if has_conv:
+                return "⛈️", "Oraj / Dolu"
+            if has_sleet or (has_snow and has_rain):
+                return "🌨️", "Karla Karışık Yağmur"
+            if has_snow:
+                return "❄️", "Kar Yağışlı"
+            if has_heavy_rain:
+                return "🌧️", "Kuvvetli Sağanak"
+            if has_rain:
+                return ("🌦️", "Sağanak Yağış") if is_day else ("🌧️", "Yağmurlu")
+            if has_fog:
+                return "🌫️", "Puslu / Sisli"
+            return None
+
         now_time = datetime.now(TR_TZ)
         forecast_dates_7d = [(now_time + timedelta(days=i)).date() for i in range(7)]
-    
+        _raw_dates_7d = df_raw["time"].dt.date.to_numpy()
+        _raw_hours_7d = df_raw["time"].dt.hour.to_numpy()
+
         # 7 Günlük Tıklanabilir Gündüz / Gece Özet Kartları
         summary_cols = st.columns(7)
         for d_idx in range(7):
@@ -4762,12 +4794,16 @@ else:
             day_label = "Bugün" if d_idx == 0 else gunler_tr[dt_day.weekday()]
             date_short = dt_day.strftime("%d.%m")
             is_selected_card = (st.session_state.current_date == card_date)
-    
+
             s_h = d_idx * 24
             e_h = min(s_h + 24, len(api_hourly_temps))
             idx_day = min(s_h + 14, len(api_hourly_temps) - 1) if api_hourly_temps else -1
             idx_night = min(s_h + 22, len(api_hourly_temps) - 1) if api_hourly_temps else -1
-    
+
+            _day_all_i = [int(i) for i in np.nonzero(_raw_dates_7d == card_date)[0]]
+            _day_dt_i = [i for i in _day_all_i if 6 <= int(_raw_hours_7d[i]) <= 18]
+            _day_nt_i = [i for i in _day_all_i if int(_raw_hours_7d[i]) < 6 or int(_raw_hours_7d[i]) >= 19]
+
             if idx_day >= 0 and e_h > s_h:
                 day_icon, day_desc = get_accurate_weather_display(
                     int(api_hourly_codes[idx_day]), api_hourly_clouds[idx_day],
@@ -4779,6 +4815,15 @@ else:
                     api_hourly_precips[idx_night], api_hourly_temps[idx_night],
                     api_hourly_capes[idx_night], is_day=False
                 )
+                ml_day_ev = _summarize_ml_events_for_indices(_day_dt_i, is_day=True)
+                ml_all_ev = _summarize_ml_events_for_indices(_day_all_i, is_day=True)
+                ml_nt_ev = _summarize_ml_events_for_indices(_day_nt_i, is_day=False)
+                if ml_day_ev:
+                    day_icon, day_desc = ml_day_ev
+                elif ml_all_ev:
+                    day_icon, day_desc = ml_all_ev
+                if ml_nt_ev:
+                    night_icon = ml_nt_ev[0]
                 t_max_v = int(round(max(api_hourly_temps[s_h:e_h])))
                 t_min_v = int(round(min(api_hourly_temps[s_h:e_h])))
                 pop_max_v = int(max(api_hourly_pops[s_h:e_h]))
