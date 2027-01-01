@@ -1,4 +1,5 @@
 data/radar_archive/*.npy
+data/era5_cache/
 data/last_forecast_*.json
 data/last_7day_forecast_*.json
 data/elevation_grid_cache.json

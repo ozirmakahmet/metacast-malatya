@@ -16,6 +16,14 @@ jobs:
       - name: Depoyu Çek
         uses: actions/checkout@v7
 
+      - name: ERA5 Eğitim Önbelleğini Geri Yükle (actions/cache)
+        uses: actions/cache@v4
+        with:
+          path: data/era5_cache
+          key: era5-malatya-v1-${{ github.run_id }}
+          restore-keys: |
+            era5-malatya-v1-
+
       - name: Python Kur
         uses: actions/setup-python@v7
         with:

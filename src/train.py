@@ -140,17 +140,37 @@ def fetch_historical_data_for_location(
     ]
 
     url = "https://archive-api.open-meteo.com/v1/archive"
+    cache_dir = os.path.join("data", "era5_cache")
+    cache_path = os.path.join(cache_dir, f"era5_{location.key}.csv.gz")
+    df_cached: pd.DataFrame | None = None
+    fetch_start = start_date
+
+    if os.path.exists(cache_path):
+        try:
+            tmp_c = pd.read_csv(cache_path, compression="gzip")
+            if not tmp_c.empty and "time" in tmp_c.columns and len(tmp_c) >= 20000:
+                tmp_c["time"] = pd.to_datetime(tmp_c["time"])
+                df_cached = tmp_c.dropna(subset=["temperature_2m", "dew_point_2m", "wind_speed_10m"]).sort_values("time")
+                last_c_dt = df_cached["time"].max()
+                # Son 5 günü örtüşmeli çekerek ERA5 nihai düzeltmelerini yakala
+                delta_start = (last_c_dt - timedelta(days=5)).strftime("%Y-%m-%d")
+                if delta_start > start_date and delta_start <= end_date:
+                    fetch_start = delta_start
+        except Exception:
+            df_cached = None
+
     params = {
         "latitude": location.lat,
         "longitude": location.lon,
-        "start_date": start_date,
+        "start_date": fetch_start,
         "end_date": end_date,
         "hourly": hourly_vars,
         "timezone": "Europe/Istanbul",
     }
 
-    print(f"[MetaCast Train] {location.display_name}: {start_date} -> {end_date} arşiv verisi çekiliyor...")
-    df_arch: pd.DataFrame | None = None
+    mode_lbl = "artımlı delta" if df_cached is not None else "tam arşiv"
+    print(f"[MetaCast Train] {location.display_name}: {fetch_start} -> {end_date} ({mode_lbl}) çekiliyor...")
+    df_new: pd.DataFrame | None = None
     last_error: Exception | None = None
 
     for attempt in range(4):
@@ -165,17 +185,35 @@ def fetch_historical_data_for_location(
             hourly_payload = resp.json().get("hourly", {})
             if "time" not in hourly_payload or not hourly_payload["time"]:
                 raise ValueError("API yanıtında 'time' alanı boş")
-            df_arch = pd.DataFrame(hourly_payload)
-            df_arch["time"] = pd.to_datetime(df_arch["time"])
-            df_arch = df_arch.dropna(subset=["temperature_2m", "dew_point_2m", "wind_speed_10m"])
+            df_new = pd.DataFrame(hourly_payload)
+            df_new["time"] = pd.to_datetime(df_new["time"])
+            df_new = df_new.dropna(subset=["temperature_2m", "dew_point_2m", "wind_speed_10m"])
             break
         except (requests.exceptions.RequestException, ValueError) as error:
             last_error = error
             print(f"[MetaCast Train] {location.display_name} deneme {attempt + 1}/4 başarısız: {error}")
             time.sleep(8)
 
-    if df_arch is None:
+    if df_cached is not None and df_new is not None:
+        df_arch = (
+            pd.concat([df_cached, df_new], ignore_index=True)
+            .drop_duplicates(subset=["time"], keep="last")
+            .sort_values("time")
+            .reset_index(drop=True)
+        )
+    elif df_new is not None:
+        df_arch = df_new.sort_values("time").reset_index(drop=True)
+    elif df_cached is not None:
+        print(f"[MetaCast Train] {location.display_name}: delta çekilemedi, mevcut ERA5 önbelleğiyle devam ediliyor.")
+        df_arch = df_cached.reset_index(drop=True)
+    else:
         raise last_error if last_error else RuntimeError(f"{location.display_name}: arşiv verisi alınamadı")
+
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        df_arch.to_csv(cache_path, index=False, compression="gzip")
+    except Exception:
+        pass
 
     try:
         bridge_resp = requests.get(
@@ -1400,14 +1438,53 @@ def train_numerical_mos_for_location(location: LocationConfig) -> tuple[str, pd.
         g_spec = {"active": False, "reason": f"accumulating ({int(np.sum(mask_g))}/{MIN_NUMERICAL_TRAIN_HOURS}h)"}
         g_metrics = {"samples": int(np.sum(mask_g))}
 
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    out_path = os.path.join(MODELS_DIR, f"numerical_{location.key}.json")
+
+    # Şampiyon-Meydan Okuyan (Champion-Challenger) gerileme kalkanı:
+    # Aktif ve daha güçlü eski şampiyon model varsa, geçici API eksikliği veya daha kötü MAE ile ezilmez!
+    if os.path.exists(out_path):
+        try:
+            with open(out_path, "r", encoding="utf-8") as f_old:
+                old_p = json.load(f_old)
+            for m_key, met_key, cnt_key, cur_spec, cur_met in (
+                ("temp_model", "temp", "temp_hours", t_spec, t_metrics),
+                ("wind_model", "wind", "wind_hours", w_spec, w_metrics),
+                ("gust_model", "gust", "gust_hours", g_spec, g_metrics),
+            ):
+                old_spec = old_p.get(m_key, {})
+                old_met = old_p.get("metrics", {}).get(met_key, {})
+                old_cnt = int(old_p.get("sample_counts", {}).get(cnt_key, 0))
+                new_cnt = int(cur_met.get("samples", 0))
+                if old_spec.get("active"):
+                    keep_old = False
+                    if not cur_spec.get("active"):
+                        keep_old = True
+                    elif (
+                        old_met.get("ml_val_mae") is not None
+                        and cur_met.get("ml_val_mae") is not None
+                        and new_cnt <= int(old_cnt * 1.05)
+                        and float(cur_met["ml_val_mae"]) > float(old_met["ml_val_mae"]) + 0.12
+                    ):
+                        keep_old = True
+                    if keep_old:
+                        if m_key == "temp_model":
+                            t_spec, t_metrics = old_spec, old_met
+                        elif m_key == "wind_model":
+                            w_spec, w_metrics = old_spec, old_met
+                        else:
+                            g_spec, g_metrics = old_spec, old_met
+        except Exception:
+            pass
+
     payload = {
         "location_key": location.key,
         "location_display_name": location.display_name,
         "updated_at": datetime.now(TR_TZ).strftime("%Y-%m-%d %H:%M"),
         "sample_counts": {
-            "temp_hours": int(np.sum(mask_t)),
-            "wind_hours": int(np.sum(mask_w)),
-            "gust_hours": int(np.sum(mask_g)),
+            "temp_hours": int(max(int(np.sum(mask_t)), int(t_metrics.get("samples", 0)))),
+            "wind_hours": int(max(int(np.sum(mask_w)), int(w_metrics.get("samples", 0)))),
+            "gust_hours": int(max(int(np.sum(mask_g)), int(g_metrics.get("samples", 0)))),
         },
         "temp_model": t_spec,
         "wind_model": w_spec,
@@ -1418,8 +1495,6 @@ def train_numerical_mos_for_location(location: LocationConfig) -> tuple[str, pd.
             "gust": g_metrics,
         },
     }
-    os.makedirs(MODELS_DIR, exist_ok=True)
-    out_path = os.path.join(MODELS_DIR, f"numerical_{location.key}.json")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, ensure_ascii=False)
 
@@ -1492,9 +1567,25 @@ def train_erhac_phase_classifier(merged: pd.DataFrame, atm: dict[str, np.ndarray
     val_acc = float(np.mean(clf.predict((X_va - mean_tr) / std_tr) == y_va))
 
     if val_acc < 0.72:
+        if os.path.exists(out_path):
+            try:
+                with open(out_path, "r", encoding="utf-8") as f_ph_old:
+                    if json.load(f_ph_old).get("active"):
+                        return f"Faz ML: yeni aday %{val_acc * 100:.1f} (<%72), eski aktif şampiyon korundu"
+            except Exception:
+                pass
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump({"active": False, "samples": n_ph, "val_accuracy": round(val_acc, 3), "reason": "accuracy_gate"}, f, indent=2)
         return f"Faz ML: kör test %{val_acc * 100:.1f} (<%72)"
+
+    if os.path.exists(out_path):
+        try:
+            with open(out_path, "r", encoding="utf-8") as f_ph_old:
+                old_ph = json.load(f_ph_old)
+            if old_ph.get("active") and n_ph <= int(old_ph.get("samples", 0)) and val_acc < float(old_ph.get("val_accuracy", 0.0)) - 0.04:
+                return f"Faz ML: eski şampiyon korundu (%{float(old_ph.get('val_accuracy', 0.0)) * 100:.1f} > %{val_acc * 100:.1f})"
+        except Exception:
+            pass
 
     mean_all = X_ph.mean(axis=0)
     std_all = X_ph.std(axis=0) + 1e-6
@@ -1645,6 +1736,25 @@ def train_spatial_topographic_model(merged_by_loc: dict[str, pd.DataFrame]) -> s
         temp_coefs["d_tpi_10m_x_inversion"],
     ])
     pair_mae = float(np.mean(np.abs(pred_pairs - yt)))
+
+    # Şampiyon-Meydan Okuyan (Champion-Challenger) koruması:
+    # Geçici API 429 yüzünden eşzamanlı istasyon çifti >%20 düştüyse veya MAE belirgin bozulduysa eski şampiyonu koru!
+    if os.path.exists(out_path):
+        try:
+            with open(out_path, "r", encoding="utf-8") as f_sp_old:
+                old_sp = json.load(f_sp_old)
+            if old_sp.get("active"):
+                old_pairs = int(old_sp.get("pair_samples", 0))
+                old_mae = float(old_sp.get("pair_mae_c", 9.9))
+                if len(y_pairs_t) < int(old_pairs * 0.80) or (
+                    len(y_pairs_t) <= int(old_pairs * 1.05) and pair_mae > old_mae + 0.08
+                ):
+                    return (
+                        f"Mekânsal-Topoğrafik ML: eski şampiyon korundu "
+                        f"({old_pairs} çift / MAE {old_mae:.3f}°C vs yeni {len(y_pairs_t)} çift / {pair_mae:.3f}°C)"
+                    )
+        except Exception:
+            pass
 
     payload = {
         "active": True,
